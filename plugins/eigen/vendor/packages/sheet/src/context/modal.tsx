@@ -1,0 +1,169 @@
+// The sheet's one dialog slot, which useDialog opens. A dialog in it draws its own FormDialog and takes its
+// open and close from the slot's DialogPropsContext, and the focus goes back to the grid when it closes. The range
+// picker is the one exception: it leaves the grid usable to pick on and can open at a point on screen, so the slot
+// draws a shell around it. Either way the slot keeps a dialog's mouse events from the React handlers above it.
+
+import { Dialog, DialogContent } from '@workspace/ui/components/dialog';
+import type { DialogProps } from '@workspace/ui/components/form-dialog';
+import { cn } from '@workspace/ui/lib/utils';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { useCellEditorRefocus } from '../hooks/useCellEditorRefocus';
+import type { ViewportPoint } from '../state';
+
+// The range picker's shell. It draws no backdrop, and a click on the grid picks a range instead of closing it.
+type NonModalOptions = {
+    // The point on screen where the shell's top-left corner opens, kept on screen. Centered when absent.
+    anchor?: ViewportPoint;
+    // Escape leaves the shell open until this opens the next dialog, as the picker's Cancel button does.
+    onEscape: () => void;
+};
+
+// Distance a clamped dialog keeps from the viewport edges.
+export const VIEWPORT_MARGIN = 8;
+
+// Shifts a dialog of this size back on screen. Math.max runs last, so a dialog larger than the viewport pins to the
+// top-left margin rather than off the opposite edge.
+export function clampToViewport(
+    point: ViewportPoint,
+    size: { width: number; height: number },
+    viewport: { width: number; height: number },
+): ViewportPoint {
+    return {
+        left: Math.max(VIEWPORT_MARGIN, Math.min(point.left, viewport.width - size.width - VIEWPORT_MARGIN)),
+        top: Math.max(VIEWPORT_MARGIN, Math.min(point.top, viewport.height - size.height - VIEWPORT_MARGIN)),
+    };
+}
+
+type ModalState = {
+    // A new number for each opening, so a close from an opening the slot no longer holds is ignored.
+    id: number;
+    content: React.ReactNode;
+    // Set for the range picker, which gets the shell.
+    nonModal?: NonModalOptions;
+};
+
+// What a FormDialog in the slot spreads on itself. Its close does nothing once another dialog holds the slot, so a
+// submit that opened a confirm doesn't close the confirm as it finishes.
+export const DialogPropsContext = React.createContext<DialogProps>({
+    open: false,
+    onOpenChange: () => {},
+    onCloseAutoFocus: () => {},
+});
+
+// React passes a portaled dialog's mouse events up the component tree, past the slot to the handlers of the
+// workbook's ancestors, so the slot stops them. Native listeners on the document still hear them.
+const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+const STOP_MOUSE_EVENTS = { onMouseDown: stop, onMouseMove: stop, onMouseUp: stop, onContextMenu: stop };
+
+type ModalContextType = {
+    showModal: (content: React.ReactNode) => void;
+    showNonModal: (content: React.ReactNode, options: NonModalOptions) => void;
+    // Whether the slot holds the range picker, which the cell editor and the link card stay out of the way of.
+    pickerOpen: boolean;
+};
+
+export const ModalContext = React.createContext<ModalContextType>({
+    showModal: () => {},
+    showNonModal: () => {},
+    pickerOpen: false,
+});
+
+export function ModalProvider({ children }: { children?: React.ReactNode }) {
+    const [state, setState] = useState<ModalState | null>(null);
+    const lastId = useRef(0);
+
+    const open = useCallback((content: React.ReactNode, nonModal?: NonModalOptions) => {
+        lastId.current += 1;
+        setState({ id: lastId.current, content, nonModal });
+    }, []);
+    const showModal = useCallback((content: React.ReactNode) => open(content), [open]);
+
+    const refocusGrid = useCellEditorRefocus();
+    const openId = state?.id;
+    const dialogProps = useMemo<DialogProps>(
+        () => ({
+            open: true,
+            onOpenChange: (o) => {
+                if (!o && lastId.current === openId) setState(null);
+            },
+            // Radix runs this a moment after the dialog is gone, so a dialog opened in its place, such as a confirm,
+            // already has the focus and keeps it.
+            onCloseAutoFocus: refocusGrid,
+        }),
+        [openId, refocusGrid],
+    );
+
+    const pickerOpen = state?.nonModal != null;
+    const providerValue = useMemo(() => ({ showModal, showNonModal: open, pickerOpen }), [open, pickerOpen, showModal]);
+
+    return (
+        <ModalContext.Provider value={providerValue}>
+            {children}
+            {state &&
+                // Keyed by the opening, so each one mounts its fields fresh, even the same dialog opened twice. The
+                // slot unmounts a closed dialog at once, so no empty shell lingers while it would fade out.
+                (state.nonModal ? (
+                    <NonModalShell key={state.id} options={state.nonModal}>
+                        {state.content}
+                    </NonModalShell>
+                ) : (
+                    <div key={state.id} className="contents" {...STOP_MOUSE_EVENTS}>
+                        <DialogPropsContext.Provider value={dialogProps}>{state.content}</DialogPropsContext.Provider>
+                    </div>
+                ))}
+        </ModalContext.Provider>
+    );
+}
+
+function NonModalShell({
+    options: { anchor, onEscape },
+    children,
+}: {
+    options: NonModalOptions;
+    children: React.ReactNode;
+}) {
+    const [placement, setPlacement] = useState<ViewportPoint>();
+    // A ref callback, not an effect: Radix portals the content a render after the shell mounts, and the clamp needs
+    // its rendered size. Setting the placement as it attaches corrects it before the browser paints.
+    const measure = useCallback(
+        (el: HTMLDivElement | null) => {
+            if (!el || !anchor) return;
+            setPlacement(
+                clampToViewport(
+                    anchor,
+                    { width: el.offsetWidth, height: el.offsetHeight },
+                    { width: window.innerWidth, height: window.innerHeight },
+                ),
+            );
+        },
+        [anchor],
+    );
+    const position = anchor && (placement ?? anchor);
+
+    return (
+        <Dialog
+            open
+            modal={false}
+            onOpenChange={(o) => {
+                if (!o) onEscape();
+            }}
+        >
+            <DialogContent
+                ref={measure}
+                size="sm"
+                aria-describedby={undefined}
+                showCloseButton={false}
+                // A press on the grid, and the focus that moves there with it, picks a range. Neither may close the
+                // picker.
+                onInteractOutside={(e) => e.preventDefault()}
+                // An anchored picker drops DialogContent's centering translate. The left and top below place it
+                // instead.
+                className={cn(position && 'translate-x-0 translate-y-0')}
+                style={position && { left: position.left, top: position.top }}
+                {...STOP_MOUSE_EVENTS}
+            >
+                {children}
+            </DialogContent>
+        </Dialog>
+    );
+}

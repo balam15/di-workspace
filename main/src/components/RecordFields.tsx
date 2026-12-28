@@ -1,0 +1,4 @@
+"use client";
+import React,{useState} from "react";
+export function ProjectSelect({names,value}:{names:string[];value?:string}) {const current=value?.trim()||"Unassigned";const options=[...new Set(["Unassigned",...names,...(current!=="Unassigned"?[current]:[])])];return <select name="project" defaultValue={current} required>{options.map(n=><option key={n} value={n}>{n}</option>)}</select>;}
+export function SSLFilePicker({slot,accept,disabled}:{slot:string;accept:string;disabled:boolean}) {const [name,setName]=useState("");return <div className="ssl-file-picker"><label className={`file-button ${disabled?"disabled":""}`}><input type="file" name={`ssl_upload_${slot}`} accept={accept} disabled={disabled} onChange={e=>setName(e.target.files?.[0]?.name||"")}/><span>+ Upload {slot==="cert"?"SSL":slot.toUpperCase()}</span></label>{name&&<span className="sub" title={name}>{name}</span>}</div>;}

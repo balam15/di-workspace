@@ -1,0 +1,186 @@
+// The WebDAV methods on one file or folder: GET and HEAD read a file, PUT writes one, MKCOL makes a
+// folder and DELETE removes either. The WebDAV router calls them with the signed-in user, and each one
+// goes through getSharedDrive, so the Drive ACL decides access. They answer the HTTP preconditions
+// (If-Match, If-None-Match) and the WebDAV locks as the RFCs ask.
+
+import { DRIVE_TYPE_FILE, isContainerType } from '@workspace/lib/types/drive';
+import { enforceMaxUploadSize, getMountRoom } from '../config/enforcement';
+import { ApiError, insufficientStorage } from '../core/errors';
+import { computeEtag, matchesIfMatch, matchesIfNoneMatch, rangeResponse, servedFileHeaders } from '../core/http';
+import { getSharedDrive } from '../drive/get-drive';
+import type { User } from '../user';
+import { assertWritable } from './locks';
+import { splitParentAndName } from './path';
+
+export async function handleGet(args: {
+    user: User;
+    ownerId: string;
+    mountId: string;
+    pathStr: string;
+    headOnly: boolean;
+    rangeHeader: string | null;
+    ifMatch: string | null;
+    ifNoneMatch: string | null;
+}): Promise<Response> {
+    const { user, ownerId, mountId, pathStr, headOnly, rangeHeader, ifMatch, ifNoneMatch } = args;
+    const drive = await getSharedDrive(ownerId, user);
+    const path = await drive.resolvePath(mountId, pathStr);
+    if (!path) throw new ApiError(404, 'Not found');
+    if (path.type !== DRIVE_TYPE_FILE) throw new ApiError(405, 'Not a file');
+
+    const etag = computeEtag(path);
+
+    // RFC 7232 §6 precondition order: If-Match before If-None-Match.
+    if (ifMatch && !matchesIfMatch(ifMatch, etag)) {
+        return new Response(null, { status: 412 });
+    }
+    if (ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, etag)) {
+        return new Response(null, { status: 304, headers: { ETag: etag } });
+    }
+
+    const headers: Record<string, string> = {
+        'Content-Type': path.mimeType,
+        'Content-Length': String(path.size),
+        ETag: etag,
+        'Last-Modified': path.updatedAt.toUTCString(),
+        'Accept-Ranges': 'bytes',
+        // A browser that opens the URL shows the file inline.
+        ...servedFileHeaders(path.mimeType, 'inline'),
+    };
+
+    if (headOnly) return new Response(null, { status: 200, headers });
+
+    return rangeResponse(headers, path.size, rangeHeader, {
+        slice: async (start, end) => {
+            const slice = await drive.readRange(mountId, path.id, start, end);
+            if (!slice) throw new ApiError(404, 'Not found');
+            // A BunFile or S3File passed as it is loses the slice bounds on its way out, and its stream keeps them.
+            return slice.stream();
+        },
+        full: async () => {
+            const file = await drive.downloadFile(mountId, path.id);
+            if (!file) throw new ApiError(404, 'Not found');
+            // An S3File can't be a Response body as it is, so it goes in as a stream. A BunFile works either way.
+            return 'bucket' in file ? file.stream() : file;
+        },
+    });
+}
+
+export async function handlePut(args: {
+    user: User;
+    ownerId: string;
+    mountId: string;
+    pathStr: string;
+    body: ReadableStream<Uint8Array> | null;
+    contentLength: number | null;
+    ifMatch: string | null;
+    ifNoneMatch: string | null;
+    ifHeader: string | null;
+}): Promise<Response> {
+    const { user, ownerId, mountId, pathStr, body, contentLength, ifMatch, ifNoneMatch, ifHeader } = args;
+    const drive = await getSharedDrive(ownerId, user);
+    const existing = await drive.resolvePath(mountId, pathStr);
+
+    if (existing && isContainerType(existing.type)) {
+        throw new ApiError(409, 'Cannot PUT over a collection');
+    }
+
+    const { parentStr, name } = splitParentAndName(pathStr);
+    if (!name) throw new ApiError(400, 'Missing file name');
+
+    const parent = await drive.resolvePath(mountId, parentStr);
+    if (!parent) throw new ApiError(409, 'Parent not found');
+
+    // RFC 4918 §7.4: a create changes its folder, so the folder's locks count for it.
+    const writtenId = existing?.id ?? parent.id;
+    await assertWritable(drive, mountId, writtenId, ifHeader, user.id);
+    if (!(await drive.canWrite(mountId, writtenId, user))) throw new ApiError(403, 'No write permission');
+
+    // A failed precondition answers before a byte is read. A missing file has no etag, so any If-Match
+    // fails on it (RFC 7232 §3.1).
+    if (ifMatch && !matchesIfMatch(ifMatch, existing ? computeEtag(existing) : null)) {
+        return new Response(null, { status: 412 });
+    }
+    if (existing && ifNoneMatch === '*') return new Response(null, { status: 412 });
+
+    return await drive.withHomeHeld(async () => {
+        // A 0-byte PUT (Finder's name reservation) adds nothing, so it skips the quota lookup.
+        const room = contentLength === 0 ? 0 : await getMountRoom(ownerId, mountId, existing?.size ?? 0);
+        const withinLimits = (bytes: number) => {
+            enforceMaxUploadSize(bytes);
+            if (bytes > room) throw insufficientStorage();
+        };
+        // A Content-Length refuses before a byte moves. A chunked body, such as Finder's, has none, so the
+        // stream is counted too.
+        if (contentLength !== null) withinLimits(contentLength);
+        let received = 0;
+        // Finder (WebDAVFS/3.0.0) reserves a name with a 0-byte PUT before the content, so no body is an empty file.
+        const data =
+            body?.pipeThrough(
+                new TransformStream<Uint8Array, Uint8Array>({
+                    transform(chunk, controller) {
+                        received += chunk.byteLength;
+                        withinLimits(received);
+                        controller.enqueue(chunk);
+                    },
+                }),
+            ) ?? Buffer.alloc(0);
+
+        // An overwrite answers the row it committed, not a fresh read, which a later PUT can have changed already.
+        const { path, etag } = existing
+            ? await drive.writeFileContent(mountId, existing.id, data, { user, ifMatch: ifMatch || undefined })
+            : await drive
+                  .createNamedFile(mountId, parent.id, name, Bun.file(name).type, data, user)
+                  .then((created) => ({ path: created, etag: computeEtag(created) }));
+
+        return new Response(null, {
+            status: existing ? 204 : 201,
+            headers: { ETag: etag, 'Last-Modified': path.updatedAt.toUTCString() },
+        });
+    });
+}
+
+export async function handleMkcol(args: {
+    user: User;
+    ownerId: string;
+    mountId: string;
+    pathStr: string;
+    contentLength: number;
+    ifHeader: string | null;
+}): Promise<Response> {
+    const { user, ownerId, mountId, pathStr, contentLength, ifHeader } = args;
+    if (contentLength > 0) {
+        throw new ApiError(415, 'MKCOL request body not supported');
+    }
+
+    const drive = await getSharedDrive(ownerId, user);
+    // RFC 4918 §9.3.1 asks for a 405 on a name that is taken.
+    if (await drive.resolvePath(mountId, pathStr)) return new Response(null, { status: 405 });
+
+    const { parentStr, name } = splitParentAndName(pathStr);
+    if (!name) throw new ApiError(400, 'Missing folder name');
+
+    const parent = await drive.resolvePath(mountId, parentStr);
+    if (!parent) throw new ApiError(409, 'Parent not found');
+
+    await assertWritable(drive, mountId, parent.id, ifHeader, user.id);
+    await drive.createFolder(mountId, parent.id, name, user);
+    return new Response(null, { status: 201 });
+}
+
+export async function handleDelete(args: {
+    user: User;
+    ownerId: string;
+    mountId: string;
+    pathStr: string;
+    ifHeader: string | null;
+}): Promise<Response> {
+    const { user, ownerId, mountId, pathStr, ifHeader } = args;
+    const drive = await getSharedDrive(ownerId, user);
+    const path = await drive.resolvePath(mountId, pathStr);
+    if (!path) throw new ApiError(404, 'Not found');
+
+    await assertWritable(drive, mountId, path.id, ifHeader, user.id, 'infinity');
+    await drive.deletePath(mountId, path.id, user);
+    return new Response(null, { status: 204 });
+}

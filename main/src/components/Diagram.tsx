@@ -1,0 +1,263 @@
+"use client";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Head } from "@/components/common";
+import { ProjectSelect } from "@/components/RecordFields";
+import { compareValues, family, projectName } from "@/lib/inventory-view";
+import { TechnologyLabel } from "@/components/Technology";
+import { type DiagramRec, matchesEnv } from "@/lib/model";
+import { appPath } from "@/lib/paths";
+import { trustedMessage } from "@/lib/plugin";
+import { DiagramSaveSession, isSnapshotResponse } from "@/lib/diagram-session";
+import styles from "./Diagram.module.css";
+
+const BLANK_XML =
+  '<mxfile><diagram name="Page-1"><mxGraphModel dx="800" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel></diagram></mxfile>';
+const drawioIcon = appPath("/icons/drawio.svg");
+function looksLikeDrawio(xml: string): boolean {
+  return /<mxfile[\s>]/.test(xml) || /<mxGraphModel[\s>]/.test(xml);
+}
+function download(name: string, content: string) {
+  const url = URL.createObjectURL(new Blob([content], { type: "application/xml" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = name; (document.querySelector("dialog[open]") || document.body).appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function dateLabel(value?: string) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+}
+
+export interface DiagramViewProps {
+  drawioUrl: string;
+  projectNames:string[];
+  diagrams: DiagramRec[];
+  env: string;
+  projectFilter: string;
+  appFilter: string;
+  platformFilter: string;
+  query: string;
+  selectedId: string;
+  setSelectedId: (id: string) => void;
+  canEdit: boolean;
+  onAdd: (d: Partial<DiagramRec>) => Promise<DiagramRec | void>;
+  onUpdateMeta: (id: string, meta: Partial<DiagramRec>) => Promise<DiagramRec>;
+  onRemove: (id: string) => void;
+  toast: (t: string) => void;
+  confirm: (opts: { title: string; message?: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
+  scopeNode?: (actions: React.ReactNode) => React.ReactNode;
+}
+
+type Snapshot = { requestId: string; resolve: (xml: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
+export default function DiagramView(props: DiagramViewProps) {
+  const { drawioUrl, diagrams, env, projectFilter, appFilter, platformFilter, query, setSelectedId, canEdit, onAdd, onUpdateMeta, onRemove, toast, confirm, scopeNode } = props;
+  const [metaId, setMetaId] = useState("");
+  const [editor, setEditor] = useState<DiagramRec | null>(null);
+  const [localSearch, setLocalSearch] = useState("");
+  const [sort, setSort] = useState<{ key: keyof DiagramRec; asc: boolean }>({key:"project",asc:true});
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const session = useRef<DiagramSaveSession | null>(null);
+  const snapshot = useRef<Snapshot | null>(null);
+  const readyRef = useRef(false);
+  const initialized = useRef(false);
+  const busyRef = useRef(false);
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [saveStatus, setSaveStatus] = useState("");
+  const [problem, setProblem] = useState("");
+  const [allowDiscard, setAllowDiscard] = useState(false);
+
+  const items = useMemo(() => diagrams.filter(d => {
+    const haystack = `${d.name} ${d.filename} ${d.project} ${d.app} ${d.platform} ${d.env}`.toLowerCase();
+    return matchesEnv(d as unknown as Record<string, unknown>, env) &&
+      (!projectFilter || projectName(d as unknown as Record<string,unknown>) === projectFilter) &&
+      (!appFilter || d.app === appFilter) && (!platformFilter || family(d as unknown as Record<string,unknown>, "platform") === platformFilter) &&
+      haystack.includes(query.trim().toLowerCase()) && haystack.includes(localSearch.trim().toLowerCase());
+  }).sort((a,b) => compareValues(a[sort.key],b[sort.key],sort.asc) || a.name.localeCompare(b.name)), [diagrams, env, projectFilter, appFilter, platformFilter, query, localSearch, sort]);
+  const selected = diagrams.find(d => d.id === metaId);
+  const drawioOrigin = useMemo(() => { try { return new URL(drawioUrl).origin; } catch { return ""; } }, [drawioUrl]);
+  const editorSrc = useMemo(() => {
+    if (!drawioOrigin) return "";
+    const base = `${drawioUrl}/index.html?embed=1&proto=json&spin=1&libraries=1&ui=min&noExitBtn=1&offline=1`;
+    return canEdit ? base : `${base}&chromeless=1&nav=1&toolbar=1`;
+  }, [drawioUrl, drawioOrigin, canEdit]);
+  const post = useCallback((msg: Record<string, unknown>) => {
+    if (drawioOrigin) iframeRef.current?.contentWindow?.postMessage(JSON.stringify(msg), drawioOrigin);
+  }, [drawioOrigin]);
+  const notify = useCallback((s: DiagramSaveSession) => {
+    if (session.current !== s) return;
+    setSaveStatus(s.error ? "Save failed" : s.pending ? "Saving…" : "Saved");
+    if (s.error) { setProblem(s.error); setAllowDiscard(true); }
+  }, []);
+
+  useEffect(() => {
+    function onMsg(e: MessageEvent) {
+      if (!trustedMessage(e, drawioOrigin, iframeRef.current?.contentWindow)) return;
+      let msg: { event?: string; format?: string; xml?: string; message?: { requestId?: string } } | null = null;
+      try { msg = typeof e.data === "string" ? JSON.parse(e.data) : null; } catch { return; }
+      const s = session.current;
+      if (!msg || !s || !editor || editor.id !== s.id) return;
+      if (msg.event === "init" && !initialized.current) {
+        initialized.current = true;
+        post({ action: "load", autosave: canEdit ? 1 : 0, readOnly: canEdit ? 0 : 1, xml: s.latestXml, title: editor.name });
+      } else if (msg.event === "load" && initialized.current) {
+        readyRef.current = true;
+        setReady(true);
+      } else if ((msg.event === "autosave" || msg.event === "save") && canEdit && typeof msg.xml === "string") {
+        s.enqueue(msg.xml, onUpdateMeta, () => notify(s));
+      } else if (snapshot.current && isSnapshotResponse(msg, snapshot.current.requestId)) {
+        const pending = snapshot.current;
+        snapshot.current = null;
+        clearTimeout(pending.timer);
+        pending.resolve(msg.xml);
+      }
+    }
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+  }, [editor, canEdit, post, onUpdateMeta, notify, drawioOrigin]);
+
+  useEffect(() => {
+    if (!editor) return;
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+    return () => { if (dialog?.open) dialog.close(); };
+  }, [editor]);
+  useEffect(() => () => {
+    if (snapshot.current) { clearTimeout(snapshot.current.timer); snapshot.current.reject(new Error("Editor closed")); snapshot.current = null; }
+    session.current = null;
+  }, []);
+
+  function openEditor(d: DiagramRec) {
+    if (session.current) return;
+    session.current = new DiagramSaveSession(d.id, d.xml || BLANK_XML, d.updatedAt);
+    readyRef.current = false;
+    initialized.current = false;
+    busyRef.current = false;
+    setReady(false); setBusy(false); setSaveStatus(""); setProblem(""); setAllowDiscard(false);
+    setSelectedId(d.id); setEditor(d);
+  }
+  function closeEditor() {
+    if (snapshot.current) { clearTimeout(snapshot.current.timer); snapshot.current.reject(new Error("Editor closed")); snapshot.current = null; }
+    session.current = null; readyRef.current = false; initialized.current = false;
+    if (dialogRef.current?.open) dialogRef.current.close();
+    setEditor(null); setReady(false);
+  }
+  function captureXml(): Promise<string> {
+    if (!readyRef.current || !iframeRef.current?.contentWindow) return Promise.reject(new Error("Draw.io is not connected."));
+    if (snapshot.current) return Promise.reject(new Error("A diagram export is already in progress."));
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        snapshot.current = null;
+        reject(new Error("Draw.io did not return the latest diagram. Try again or download your changes before exiting."));
+      }, 8000);
+      snapshot.current = { requestId, resolve, reject, timer };
+      post({ action: "export", format: "xml", requestId });
+    });
+  }
+  async function requestExit() {
+    const s = session.current;
+    if (!s || busyRef.current) return;
+    if (!canEdit || !readyRef.current) { closeEditor(); return; }
+    busyRef.current = true; setBusy(true); setProblem(""); setAllowDiscard(false);
+    try {
+      // Get the editor's actual XML, including changes not yet emitted by autosave.
+      const xml = await captureXml();
+      s.enqueue(xml, onUpdateMeta, () => notify(s));
+      await s.drain();
+      if (session.current === s) closeEditor();
+    } catch (error) {
+      if (session.current === s) { setProblem(error instanceof Error ? error.message : "Cannot save diagram"); setAllowDiscard(true); }
+    } finally { busyRef.current = false; setBusy(false); }
+  }
+  async function downloadEditor() {
+    const s = session.current;
+    if (!s || !editor || busyRef.current) return;
+    busyRef.current = true; setBusy(true);
+    try {
+      const xml = readyRef.current ? await captureXml() : s.latestXml;
+      s.latestXml = xml;
+      download(editor.filename || "diagram.drawio", xml);
+    } catch (error) {
+      setProblem(`${error instanceof Error ? error.message : "Export failed"} Only the last received copy is available for download.`);
+      download(editor.filename || "diagram.drawio", s.latestXml);
+    } finally { busyRef.current = false; setBusy(false); }
+  }
+
+  async function newDiagram() {
+    if (!(await confirm({ title: "Create new diagram", message: "Start a new blank diagram?", confirmLabel: "Create" }))) return;
+    const created = await onAdd({ name: "Untitled diagram", filename: "untitled.drawio", app: appFilter || "Unassigned", project: projectFilter || "Unassigned", platform: platformFilter || "", env: env || "ALL", xml: BLANK_XML });
+    if (created) { setSelectedId(created.id); setMetaId(created.id); }
+  }
+  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0]; e.target.value = "";
+    if (!f) return;
+    try {
+      if (f.size > 5 * 1024 * 1024) throw Error("File limit is 5 MB");
+      const xml = await f.text();
+      if (!looksLikeDrawio(xml)) throw Error("Not a Draw.io file (.drawio / .xml)");
+      if (!(await confirm({ title: "Import diagram", message: `Import "${f.name}" as a new diagram?`, confirmLabel: "Import" }))) return;
+      const created = await onAdd({ name: f.name.replace(/\.(drawio|xml)$/i, ""), filename: f.name, app: appFilter || "Unassigned", project: projectFilter || "Unassigned", platform: platformFilter || "", env: env || "ALL", xml });
+      if (created) { setSelectedId(created.id); setMetaId(created.id); }
+    } catch (error) { toast("Cannot import: " + (error as Error).message); }
+  }
+
+  return <>
+    <Head title="Inventory Diagram" description="Browse architecture diagrams. Click a diagram name to open Draw.io in a full-screen editor." />
+    {scopeNode?.(<><button disabled={!canEdit} onClick={() => fileRef.current?.click()}>↑ Import</button><button className="primary" disabled={!canEdit} onClick={newDiagram}>+ New diagram</button><input ref={fileRef} type="file" accept=".drawio,.xml" hidden onChange={onFile}/></>)}
+    <section className="panel">
+      <div className="panelhead">
+        <div className="actions"><h2>Diagram library</h2><input className={styles.search} aria-label="Search diagrams" placeholder="Search diagram, project, application…" value={localSearch} onChange={e => setLocalSearch(e.target.value)} />{localSearch && <button onClick={() => setLocalSearch("")}>Clear</button>}</div>
+        <span className="sub">{items.length} matching diagrams</span>
+      </div>
+      <div className="tablewrap">
+        <table className={styles.table}>
+          <thead><tr>{([["project","Project"],["name","Diagram name"],["app","Application"],["env","Environment"],["platform","Platform"],["updatedAt","Last updated"]] as const).map(([key,label])=><th key={key} aria-sort={sort.key===key ? sort.asc ? "ascending" : "descending" : "none"}><button className="sort-heading" onClick={()=>setSort(old=>({key,asc:old.key===key ? !old.asc : true}))}>{label}<span aria-hidden="true">{sort.key===key ? sort.asc ? "↑" : "↓" : "↕"}</span></button></th>)}<th>Action</th></tr></thead>
+          <tbody>{items.map(d => <tr key={d.id}>
+            <td>{d.project || "Unassigned"}</td>
+            <td><button type="button" className={styles.name} onClick={() => openEditor(d)} title={`Open ${d.name}`}><img src={drawioIcon} alt="" width={18} height={18} />{d.name}</button></td>
+            <td>{d.app || "Unassigned"}</td><td><span className="pill">{d.env || "ALL"}</span></td>
+            <td>{d.platform ? <TechnologyLabel value={d.platform} kind="platform" size={16} /> : "—"}</td>
+            <td>{dateLabel(d.updatedAt)}</td>
+            <td><div className={styles.rowActions}>
+              <button onClick={() => download(d.filename || "diagram.drawio", d.xml)}>Download</button>
+              {canEdit && <><button onClick={() => { setSelectedId(d.id); setMetaId(d.id); }}>Edit details</button><button onClick={async () => { if (await confirm({ title: "Remove diagram", message: `Delete "${d.name}"? This cannot be undone.`, confirmLabel: "Delete", danger: true })) onRemove(d.id); }}>Remove</button></>}
+            </div></td>
+          </tr>)}</tbody>
+        </table>
+        {!items.length && <div className="empty">{diagrams.length ? "No diagrams match the current filters." : "No diagrams yet. Import a file or create a new diagram."}</div>}
+      </div>
+    </section>
+    {editor && <dialog ref={dialogRef} className={styles.modal} aria-label={`Draw.io — ${editor.name}`} onCancel={e => { e.preventDefault(); void requestExit(); }}>
+      <header className={styles.header}>
+        <div className={styles.heading}><img src={drawioIcon} width={24} height={24} alt=""/><div><h2>{editor.name}</h2><p>{editor.project || "Unassigned"} / {editor.app} · {editor.env || "ALL"}{canEdit ? " · Autosave enabled" : " · Read-only"}</p></div></div>
+        <div className={styles.controls}><button disabled={busy} onClick={downloadEditor}>Download</button>{allowDiscard && <button disabled={busy} onClick={() => { if (window.confirm("Exit without saving remaining changes? Download a copy first if needed.")) closeEditor(); }}>Exit without saving</button>}<button className="primary" disabled={busy} onClick={requestExit}>✕ Exit</button></div>
+      </header>
+      <div className={`${styles.status} ${problem ? styles.error : ""}`} role="status" aria-live="polite">{problem || (busy ? "Finishing diagram operation…" : saveStatus || (ready ? "Draw.io connected" : editorSrc ? "Connecting to Draw.io…" : "Draw.io is not configured."))}</div>
+      <div className={styles.canvas}>
+        {editorSrc ? <iframe key={editor.id} ref={iframeRef} className={styles.frame} title={`Draw.io editor — ${editor.name}`} src={editorSrc} referrerPolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-downloads allow-modals" /> : <div className={styles.empty}>Draw.io is not configured. Download remains available.</div>}
+        {busy && <div className={styles.busy}>Please wait…</div>}
+      </div>
+    </dialog>}
+    {selected && <div className="overlay" onClick={e => { if (e.target === e.currentTarget) setMetaId(""); }}>
+      <form key={selected.id} className="drawer" role="dialog" aria-modal="true" aria-label="Diagram details" onSubmit={async e => {
+        e.preventDefault();
+        const v = Object.fromEntries(new FormData(e.currentTarget)) as Record<string,string>;
+        if (!(await confirm({ title: "Save details", confirmLabel: "Save" }))) return;
+        try { await onUpdateMeta(selected.id, { name: v.name, project: v.project, platform: v.platform, app: v.app, env: (v.env || "ALL").toUpperCase(), updatedAt: selected.updatedAt }); setMetaId(""); toast("Diagram details saved"); } catch (error) { toast(error instanceof Error ? error.message : "Save failed"); }
+      }}>
+        <div className="drawerhead"><h2>Diagram details</h2><button type="button" onClick={() => setMetaId("")}>✕</button></div>
+        <div className="fields">
+          <label className="field wide">Diagram name<input name="name" required defaultValue={selected.name} /></label>
+          <label className="field">Project<ProjectSelect names={props.projectNames} value={selected.project}/></label>
+          <label className="field">Platform<input name="platform" defaultValue={selected.platform || ""} /></label>
+          <label className="field">Application (match inventory)<input name="app" required defaultValue={selected.app} /></label>
+          <label className="field">Environment<input name="env" defaultValue={selected.env} /></label>
+        </div>
+        <div className="drawerfoot"><button type="button" onClick={() => setMetaId("")}>Cancel</button><button className="primary" type="submit">Save details</button></div>
+      </form>
+    </div>}
+  </>;
+}

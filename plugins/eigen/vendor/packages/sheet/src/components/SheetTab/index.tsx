@@ -1,0 +1,166 @@
+// The sheet tab strip below the grid: the add-sheet button, the list of all sheets, the tabs themselves, the scroll
+// buttons that bring a tab into view and the selection's count and sum.
+
+import {
+    ChoiceMenuItems,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuTrigger,
+} from '@workspace/ui/components/dropdown-menu';
+import { cn } from '@workspace/ui/lib/utils';
+import { ChevronsLeft, ChevronsRight, LayoutGrid, Plus } from 'lucide-react';
+import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { WorkbookContext } from '../../context';
+import { calcSelectionInfo, cancelNormalSelected, changeSheet, deselectFloatingObject } from '../../state';
+import { addSheet } from '../../state/writers/layout';
+import { SheetItem } from './SheetItem';
+
+const SCROLL_DELTA = 150;
+
+const iconButtonClass =
+    'inline-flex w-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-background hover:text-foreground';
+
+export function SheetTab() {
+    const { context, setContext } = useContext(WorkbookContext);
+    const tabContainerRef = useRef<HTMLDivElement>(null);
+    const [overflows, setOverflows] = useState(false);
+    const [atStart, setAtStart] = useState(true);
+
+    // biome-ignore lint/correctness/useExhaustiveDependencies: the sum reads the selection's cells, which only these two change
+    const selectionInfo = useMemo(() => calcSelectionInfo(context), [context.selections, context.book]);
+
+    const scrollBy = (amount: number) => {
+        const container = tabContainerRef.current;
+        if (!container) return;
+
+        setAtStart(container.scrollLeft + amount <= 0);
+        container.scrollBy({
+            left: amount,
+            behavior: 'smooth',
+        });
+    };
+
+    // The buttons show while the tabs overflow the strip: the strip resizes with the window and the stats beside it, and
+    // a tab with its name. A version of the book can add a tab, which is then observed too.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: a new book can hold a tab element not yet observed
+    useEffect(() => {
+        const container = tabContainerRef.current;
+        if (!container) return;
+        const observer = new ResizeObserver(() => setOverflows(container.scrollWidth - 2 > container.clientWidth));
+        observer.observe(container);
+        for (const tab of container.children) observer.observe(tab);
+        return () => observer.disconnect();
+    }, [context.book]);
+
+    const stats = [
+        selectionInfo.count ? `Count: ${selectionInfo.count}` : null,
+        selectionInfo.numberC && selectionInfo.sum ? `Sum: ${selectionInfo.sum}` : null,
+        selectionInfo.numberC && selectionInfo.average ? `Average: ${selectionInfo.average}` : null,
+        selectionInfo.numberC && selectionInfo.max ? `Max: ${selectionInfo.max}` : null,
+        selectionInfo.numberC && selectionInfo.min ? `Min: ${selectionInfo.min}` : null,
+    ].filter((s): s is string => s !== null);
+
+    return (
+        <div className="app-statusbar select-none items-stretch gap-1" onContextMenu={(e) => e.preventDefault()}>
+            {context.allowEdit && (
+                <button
+                    type="button"
+                    className={iconButtonClass}
+                    onClick={() => setContext(addSheet)}
+                    aria-label="New sheet"
+                >
+                    <Plus width={16} height={16} aria-hidden="true" />
+                </button>
+            )}
+            {/* Viewers get it too: on mobile the tab strip is hidden, and this is the only way to switch sheets. */}
+            <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                    <button type="button" className={iconButtonClass} aria-label="All sheets">
+                        <LayoutGrid width={16} height={16} aria-hidden="true" />
+                    </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="start" collisionPadding={8}>
+                    <ChoiceMenuItems
+                        value={context.currentSheetId}
+                        options={context.book
+                            .sheets()
+                            .filter(({ fields }) => fields.hide !== 1)
+                            .map(({ id, fields }) => ({
+                                value: id,
+                                label: (
+                                    <>
+                                        {!!fields.color && (
+                                            <span
+                                                className="size-2.5 shrink-0 rounded-full"
+                                                style={{ backgroundColor: fields.color }}
+                                                aria-hidden="true"
+                                            />
+                                        )}
+                                        {fields.name}
+                                    </>
+                                ),
+                            }))}
+                        onChange={(id) =>
+                            setContext((draftCtx) => {
+                                changeSheet(draftCtx, id);
+                                deselectFloatingObject(draftCtx);
+                                cancelNormalSelected(draftCtx);
+                            })
+                        }
+                    />
+                </DropdownMenuContent>
+            </DropdownMenu>
+
+            <div className="hidden min-w-0 flex-1 gap-0.5 sm:flex">
+                <div className="relative flex min-w-0 flex-1">
+                    {!atStart && (
+                        <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-2 bg-gradient-to-r from-muted to-transparent" />
+                    )}
+                    <div ref={tabContainerRef} className="flex min-w-0 flex-1 overflow-hidden">
+                        {context.book.sheets().map((sheet) => (
+                            <SheetItem key={sheet.id} sheet={sheet} />
+                        ))}
+                    </div>
+                    {atStart && overflows && (
+                        <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-2 bg-gradient-to-l from-muted to-transparent" />
+                    )}
+                </div>
+                {overflows && (
+                    <>
+                        <button
+                            type="button"
+                            className={cn(iconButtonClass, 'w-5')}
+                            onClick={() => scrollBy(-SCROLL_DELTA)}
+                            aria-label="Scroll tabs left"
+                        >
+                            <ChevronsLeft width={12} height={12} aria-hidden="true" />
+                        </button>
+                        <button
+                            type="button"
+                            className={cn(iconButtonClass, 'w-5')}
+                            onClick={() => scrollBy(SCROLL_DELTA)}
+                            aria-label="Scroll tabs right"
+                        >
+                            <ChevronsRight width={12} height={12} aria-hidden="true" />
+                        </button>
+                    </>
+                )}
+            </div>
+
+            {stats.length > 0 && (
+                <div className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap pl-2">
+                    {stats.map((s, i) => (
+                        <Fragment key={s}>
+                            {i > 0 && (
+                                <span aria-hidden="true" className="text-muted-foreground/40">
+                                    ·
+                                </span>
+                            )}
+                            <span>{s}</span>
+                        </Fragment>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+}

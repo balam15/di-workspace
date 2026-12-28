@@ -1,0 +1,984 @@
+/* Shared prose + code styles for rendered HTML content and TipTap editors */
+/* Used via .eigen-prose class (previews, rendered content) and .tiptap class (editors) */
+
+/* Base font — eigen-prose containers only (editors inherit from app), and a doc's text box, which draws in the doc's
+   Normal wherever it sits. A doc's Normal sets the --doc-* properties on its page where it is not Eigen's own
+   (normalStyleProperties); the fallbacks are Eigen's, DEFAULT_NORMAL_STYLE. A text block's line is its --line-spacing
+   times its font's single line, as Word draws one: --doc-font-line, Inter's 1.21 by default. */
+.eigen-prose,
+.eigen-doc .text-box {
+    font-family: var(--doc-font-family, var(--font-sans));
+    font-size: var(--doc-font-size, 11pt);
+    line-height: 1.5;
+    color: var(--doc-color, #1a1a2e);
+}
+
+/* ===== Shared rules: headings, code, formatting, tables, images ===== */
+.eigen-prose,
+.tiptap {
+    /* Headings */
+
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+        margin-top: 1.5em;
+        margin-bottom: 0.5em;
+        font-weight: var(--font-weight-medium);
+        line-height: calc(var(--line-spacing) * var(--doc-font-line, 1.21));
+    }
+
+    h1 {
+        font-size: 1.75rem;
+        --line-spacing: 1;
+        letter-spacing: -0.02em;
+    }
+
+    h2 {
+        font-size: 1.375rem;
+        --line-spacing: 1.05;
+        letter-spacing: -0.015em;
+    }
+
+    h3 {
+        font-size: 1.125rem;
+        --line-spacing: 1.1;
+        letter-spacing: -0.01em;
+    }
+
+    h4 {
+        font-size: 1rem;
+        --line-spacing: 1.15;
+    }
+
+    /* Google Docs' Heading 5 and 6: the body's size, which they inherit, at its weight. */
+    h5,
+    h6 {
+        --line-spacing: 1.25;
+        font-weight: var(--font-weight-normal);
+    }
+
+    h6 {
+        font-style: italic;
+    }
+
+    /* An italic mark in the italic Heading 6 draws upright, as in Google Docs and Word. */
+    h6 em {
+        font-style: normal;
+    }
+
+    h1:first-child,
+    h2:first-child,
+    h3:first-child,
+    h4:first-child,
+    h5:first-child,
+    h6:first-child {
+        margin-top: 0;
+    }
+
+    /* Google Docs' Title and Subtitle, at its sizes and spacing. */
+    p[data-type="title"] {
+        font-size: 26pt;
+        --line-spacing: 1;
+        margin-top: 0;
+        margin-bottom: 3pt;
+        padding-top: 0;
+    }
+
+    p[data-type="subtitle"] {
+        font-size: 15pt;
+        --line-spacing: 1.1;
+        margin-top: 0;
+        margin-bottom: 16pt;
+        padding-top: 0;
+    }
+
+    /* Google Docs' gray, which no theme token matches. */
+    h5,
+    h6,
+    p[data-type="subtitle"] {
+        color: #666666;
+    }
+
+    /* Inline text */
+
+    strong {
+        font-weight: var(--font-weight-bold);
+    }
+
+    em {
+        font-style: italic;
+    }
+
+    s {
+        text-decoration: line-through;
+    }
+
+    u {
+        text-decoration: underline;
+    }
+
+    sup {
+        vertical-align: super;
+        font-size: 0.75em;
+    }
+
+    sub {
+        vertical-align: sub;
+        font-size: 0.75em;
+    }
+
+    small {
+        font-size: 0.75rem;
+        letter-spacing: 0.01em;
+    }
+
+    /* Figures */
+
+    figure,
+    .figure {
+        margin: 0.75em 0;
+    }
+
+    /* The figure node is inline: a full-width box on the bottom of its line keeps ProseMirror's trailing break on that line, with no strut. */
+    .figure {
+        display: inline-flex;
+        flex-direction: column;
+        align-items: center;
+        vertical-align: bottom;
+    }
+
+    .figure[data-layout="block"] {
+        width: 100%;
+    }
+
+    .figure[data-layout="block"][data-alignment="left"] {
+        align-items: flex-start;
+    }
+
+    .figure[data-layout="block"][data-alignment="right"] {
+        align-items: flex-end;
+    }
+
+    /* A wrapped figure's float carries its only margin; the docx writer floats it by the same. */
+    .figure[data-layout="wrap-left"] {
+        float: left;
+        margin: 0.25em 1em 0.5em 0;
+    }
+
+    .figure[data-layout="wrap-right"] {
+        float: right;
+        margin: 0.25em 0 0.5em 1em;
+    }
+
+    figcaption,
+    .figcaption {
+        font-size: 0.75rem;
+        color: var(--color-muted-foreground);
+        text-align: center;
+        margin-top: 0.125em;
+        outline: none;
+    }
+
+    /* Clear floats before structural elements */
+
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6,
+    p[data-type="title"],
+    p[data-type="subtitle"],
+    hr,
+    .page-break,
+    nav[data-type="table-of-contents"],
+    blockquote,
+    pre,
+    table,
+    .tableWrapper,
+    ul[data-type="taskList"] {
+        clear: both;
+    }
+
+    /* Lists */
+
+    ul {
+        list-style-type: disc;
+        padding-left: 1.5em;
+    }
+
+    ol {
+        list-style-type: decimal;
+        padding-left: 1.5em;
+    }
+
+    li {
+        line-height: 1.7;
+    }
+
+    li > p {
+        margin: 0;
+    }
+
+    /* An item contains the figure that floats in it, so the next item starts below it; :where keeps a task item's flex. */
+    li:has(:where(.figure[data-layout^="wrap"])) {
+        display: flow-root list-item;
+    }
+
+    ul ul,
+    ol ol,
+    ul ol,
+    ol ul {
+        margin: 0.2em 0;
+    }
+
+    /* Blockquote */
+
+    blockquote {
+        border-left: 3px solid #d1d5db;
+        padding-left: 1em;
+        color: #6b7280;
+        font-style: italic;
+    }
+
+    blockquote p {
+        margin: 0;
+    }
+
+    /* Horizontal rule */
+
+    hr {
+        border: none;
+        border-top: 1px solid #e0e0e6;
+        margin: 1.5em 0;
+    }
+
+    /* Page break */
+
+    .page-break {
+        border-top: 1px dashed var(--color-muted-foreground);
+        margin: 1.5em 0;
+    }
+
+    .page-break::after {
+        content: "Page break";
+        display: block;
+        font-size: 0.75rem;
+        line-height: 1;
+        color: var(--color-muted-foreground);
+        text-align: center;
+        padding-top: 0.25em;
+    }
+
+    /* Table of contents: the outline's headings, a line each, indented by level. The docx writer reads the indents */
+
+    nav[data-type="table-of-contents"] {
+        margin: 1em 0;
+    }
+
+    /* An entry is body text, not a link's look, until the pointer is on it. In an editor you can type in a press
+       selects the table of contents, so there an entry keeps the default cursor and shows no underline. */
+    nav[data-type="table-of-contents"] > [data-level] {
+        display: block;
+        padding: 0.15em 0;
+        color: inherit;
+        text-decoration: none;
+        cursor: default;
+    }
+
+    &:not([contenteditable="true"]) nav[data-type="table-of-contents"] > a[data-level]:hover {
+        text-decoration: underline;
+        cursor: pointer;
+    }
+
+    /* The Links layout draws its entries as links. So does every table of contents on a page-less doc, which has no
+       page numbers to show. The page carries data-pageless, as a switch to page-less redraws no node. */
+    nav[data-type="table-of-contents"][data-preset="links"] > [data-level],
+    [data-pageless] & nav[data-type="table-of-contents"] > [data-level] {
+        color: var(--color-link, #2563eb);
+        text-decoration: underline;
+    }
+
+    nav[data-type="table-of-contents"] > [data-level="2"] {
+        padding-left: 1.5em;
+    }
+
+    nav[data-type="table-of-contents"] > [data-level="3"] {
+        padding-left: 3em;
+    }
+
+    nav[data-type="table-of-contents"] > [data-level="4"] {
+        padding-left: 4.5em;
+    }
+
+    nav[data-type="table-of-contents"] > [data-level="5"] {
+        padding-left: 6em;
+    }
+
+    nav[data-type="table-of-contents"] > [data-level="6"] {
+        padding-left: 7.5em;
+    }
+
+    /* Images */
+
+    img {
+        max-width: 100%;
+        height: auto;
+        display: block;
+        margin: 0.75em 0;
+    }
+
+    figure img,
+    .figure img {
+        margin: 0;
+    }
+
+    /* A chart's inline SVG, as an image: never wider than the column, its height following. */
+    .figure svg {
+        display: block;
+        max-width: 100%;
+        height: auto;
+    }
+
+    /* Tables */
+
+    table {
+        border-collapse: collapse;
+        width: 100%;
+    }
+
+    /* The editor's table scrolls in TipTap's wrapper, which takes the margin so it collapses as the export's table does. */
+    table,
+    .tableWrapper {
+        margin: 0.75em 0;
+    }
+
+    .tableWrapper > table {
+        margin: 0;
+    }
+
+    th,
+    td {
+        border: 1px solid #d1d5db;
+        padding: 0.4em 0.8em;
+        text-align: left;
+        vertical-align: top;
+        position: relative;
+    }
+
+    th {
+        background-color: #f9fafb;
+        font-weight: var(--font-weight-medium);
+    }
+
+    table td > p,
+    table th > p {
+        margin: 0;
+    }
+
+    /* Highlight / Mark */
+
+    mark {
+        border-radius: 0.15em;
+        padding: 0.1em 0.15em;
+        box-decoration-break: clone;
+        -webkit-box-decoration-break: clone;
+    }
+
+    /* Inline code */
+
+    code {
+        font-family: var(--font-mono);
+        font-size: 0.9em;
+        background-color: #f3f4f6;
+        color: #dc2626;
+        padding: 0.15em 0.35em;
+        border-radius: 3px;
+    }
+
+    /* Code blocks — always dark (Catppuccin) */
+
+    pre {
+        background-color: #1e1e2e;
+        border-radius: 0.5em;
+        padding: 1em 1.25em;
+        overflow-x: auto;
+        margin: 0.75em 0;
+        line-height: 1.6;
+    }
+
+    pre code {
+        background: none;
+        color: #cdd6f4;
+        padding: 0;
+        border-radius: 0;
+        font-size: 0.85em;
+    }
+
+    /* Syntax highlighting (Catppuccin) */
+
+    pre .hljs-keyword,
+    pre .hljs-selector-tag,
+    pre .hljs-tag {
+        color: #cba6f7;
+    }
+
+    pre .hljs-addition,
+    pre .hljs-string,
+    pre .hljs-doctag,
+    pre .hljs-regexp,
+    pre .hljs-selector-class,
+    pre .hljs-attribute {
+        color: #a6e3a1;
+    }
+
+    pre .hljs-number,
+    pre .hljs-literal,
+    pre .hljs-selector-id {
+        color: #fab387;
+    }
+
+    pre .hljs-comment,
+    pre .hljs-quote {
+        color: #6c7086;
+        font-style: italic;
+    }
+
+    pre .hljs-title,
+    pre .hljs-function,
+    pre .hljs-name,
+    pre .hljs-section {
+        color: #89b4fa;
+    }
+
+    pre .hljs-type {
+        color: #f9e2af;
+    }
+
+    pre .hljs-built_in {
+        color: #f2cdcd;
+    }
+
+    pre .hljs-variable,
+    pre .hljs-template-variable,
+    pre .hljs-deletion {
+        color: #f38ba8;
+    }
+
+    pre .hljs-attr,
+    pre .hljs-symbol,
+    pre .hljs-bullet {
+        color: #89dceb;
+    }
+
+    pre .hljs-params {
+        color: #cdd6f4;
+    }
+
+    pre .hljs-meta {
+        color: #f5c2e7;
+    }
+}
+
+/* ===== TipTap editor-specific overrides ===== */
+/* Shared between all apps that use TipTap (docs, drive) */
+.tiptap {
+    outline: none;
+    min-height: 100%;
+    overflow-wrap: break-word;
+    white-space: break-spaces;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0;
+
+    /* Tighter paragraph spacing for editors (vs wider prose spacing) */
+
+    p {
+        line-height: 1.5;
+        margin: 0;
+    }
+
+    p + p {
+        margin-top: 0.5em;
+    }
+
+    /* Links — editors use underline + cursor by default */
+
+    a {
+        color: var(--color-primary);
+        text-decoration: underline;
+        cursor: pointer;
+    }
+
+    a:hover {
+        opacity: 0.8;
+    }
+
+    /* Table editor */
+
+    table .selectedCell {
+        background-color: var(--color-selected);
+    }
+
+    .tableWrapper {
+        overflow-x: auto;
+    }
+
+    /* Selection */
+
+    ::selection {
+        background-color: var(--color-selected);
+    }
+}
+
+/* ===== Prose-specific spacing (wider margins for reading) ===== */
+.eigen-prose {
+    /* A doc's paragraph that sets no format draws its Normal: by default line spacing 1.4, nothing before and 11 pt
+       after (DOCUMENT_PARAGRAPH_FORMAT, held to these by looks.test.ts). Space before is padding, as a paragraph's own
+       is; the title and subtitle keep their own. */
+    p {
+        --line-spacing: var(--doc-line-spacing, 1.4);
+        line-height: calc(var(--line-spacing) * var(--doc-font-line, 1.21));
+        padding-top: var(--doc-space-before, 0);
+        margin-bottom: var(--doc-space-after, 11pt);
+    }
+
+    & > * + * {
+        margin-top: 0.75em;
+    }
+
+    /* A paragraph's space before is its own (DOCUMENT_PARAGRAPH_FORMAT's 0), so one follows another at the space after
+       the first alone, as in Word and Google Docs. */
+    & > p + p {
+        margin-top: 0;
+    }
+
+    /* Lists, quotes, table cells and text boxes own the spacing of the paragraphs they hold, as the docx reader and
+       writer take it: a paragraph's own space before or after draws only where it stands in the doc itself. */
+    :is(li, blockquote, td, th, .text-box) p,
+    .text-box [data-type="text-box-paragraph"] {
+        /* biome-ignore lint/complexity/noImportantStyles: must beat the format's inline padding */
+        padding-top: 0 !important;
+        /* biome-ignore lint/complexity/noImportantStyles: must beat the format's inline margin */
+        margin-bottom: 0 !important;
+    }
+
+    a {
+        color: var(--color-link, #2563eb);
+        text-decoration: underline;
+    }
+
+    /* A note's number and its link back, in the HTML download and the drive preview, are links but not text. */
+    sup > a[href^="#fn-"],
+    a[href^="#fnref-"] {
+        text-decoration: none;
+    }
+
+    ul,
+    ol {
+        margin-bottom: 1em;
+    }
+
+    /* A restarted list runs on from the one before it at the items' own step, as Google's does. */
+    ol:has(+ ol) {
+        margin-bottom: 0.25em;
+    }
+
+    ol + ol {
+        margin-top: 0;
+    }
+
+    li {
+        margin-bottom: 0.25em;
+    }
+
+    ul[data-type="taskList"] li {
+        margin-bottom: 0;
+    }
+
+    ul[data-type="taskList"] li p {
+        margin-bottom: 0;
+    }
+
+    blockquote {
+        margin-bottom: 1em;
+    }
+}
+
+/* A header's or footer's last block has no space after, as in Word's Header and Footer styles (PAGE_BAND_CLASS) */
+.eigen-prose.page-band > :last-child {
+    margin-bottom: 0;
+}
+
+/* ===== Docs: the editor, its quick look and its exports carry .eigen-doc (DOC_PROSE_CLASS); mail and chat don't ===== */
+.eigen-doc {
+    /* A list is its own formatting context, so beside a float it narrows as a whole and its markers stay clear of it. */
+    ul,
+    ol {
+        display: flow-root;
+    }
+
+    /* The context keeps the margins of its first and last items in, where they would collapse with the list's own:
+       they go, so a list and a nested one space as their margins say. */
+    li:first-child,
+    li:first-child > :first-child {
+        margin-top: 0;
+    }
+
+    li:last-child,
+    li:last-child > :last-child {
+        margin-bottom: 0;
+    }
+
+    /* A list with no type of its own numbers by depth, as Google's default, 1. a. i. and again, over Word's nine
+       levels; a type the list stores is drawn on it and wins. The docx writer reads its levels from these. */
+    ol ol,
+    ol ol ol ol ol,
+    ol ol ol ol ol ol ol ol {
+        list-style-type: lower-alpha;
+    }
+
+    ol ol ol,
+    ol ol ol ol ol ol,
+    ol ol ol ol ol ol ol ol ol {
+        list-style-type: lower-roman;
+    }
+
+    ol ol ol ol,
+    ol ol ol ol ol ol ol {
+        list-style-type: decimal;
+    }
+
+    /* A figure in front of or behind the text is placed from its paragraph's padding box. That box holds the indent
+       and the space before. The paragraph makes no stacking context, so the two layers stack in the page's. The
+       renderers write the offsets and the width inline, through figureLayoutStyle. The editor's node view writes the
+       left and the width as custom properties instead, which the Docs app's own stylesheet draws, outside the exports.
+       Within a layer, document order breaks the tie. The two layouts are lib's POSITIONED_LAYOUTS, written out here
+       as CSS can't import that list. */
+    p,
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+        position: relative;
+    }
+
+    .figure[data-layout="front"],
+    .figure[data-layout="behind"] {
+        position: absolute;
+        margin: 0;
+        display: block;
+    }
+
+    .figure[data-layout="front"] {
+        z-index: 1;
+    }
+
+    .figure[data-layout="behind"] {
+        z-index: -1;
+    }
+
+    .figure[data-layout="front"] .figcaption,
+    .figure[data-layout="behind"] .figcaption {
+        display: none;
+    }
+
+    /* A text box is a column of its paragraphs inside its border and padding, at its width and at least its height
+       (textBoxHTMLAttributes writes both). It sits inline in its anchor paragraph, so it would draw its text in that
+       paragraph's look, a heading's or a centered one's. It draws in the doc's Normal instead, which the base font
+       rule at the top gives it, and these reset the rest. Its paragraphs apply their own format. */
+    .text-box {
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+        font-weight: 400;
+        font-style: normal;
+        letter-spacing: normal;
+        text-transform: none;
+        text-align: start;
+        text-indent: 0;
+    }
+
+    .text-box[data-vertical-align="middle"] {
+        justify-content: center;
+    }
+
+    .text-box[data-vertical-align="bottom"] {
+        justify-content: flex-end;
+    }
+
+    /* The open box's live editor writes <p>, and a closed box and the exports write a span per paragraph. Both get
+       one look. */
+    .text-box :is(p, [data-type="text-box-paragraph"]) {
+        display: block;
+        --line-spacing: var(--doc-line-spacing, 1.4);
+        line-height: calc(var(--line-spacing) * var(--doc-font-line, 1.21));
+        margin-top: 0;
+    }
+
+    /* The open box's editor is a .tiptap inside the body's, whose fill-the-page height it must not take. */
+    .text-box .tiptap {
+        min-height: 0;
+    }
+}
+
+/* ===== Task lists — TipTap output ===== */
+/* Top-level rather than nested under .eigen-prose/.tiptap so static HTML
+   renderers (e.g. a CardTile description preview) get the styling without
+   needing the prose font/color override. */
+
+ul[data-type="taskList"] {
+    list-style: none;
+    padding-left: 0;
+}
+
+ul[data-type="taskList"] li {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5em;
+    margin: 0;
+}
+
+ul[data-type="taskList"] li > label {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    margin-top: 0.3em;
+    user-select: none;
+}
+
+ul[data-type="taskList"] li > label input[type="checkbox"] {
+    width: 1em;
+    height: 1em;
+    accent-color: var(--color-primary);
+    cursor: pointer;
+}
+
+ul[data-type="taskList"] li > div {
+    flex: 1;
+    min-width: 0;
+}
+
+/* The item's own blocks: a line-through on the div would strike its nested tasks, and no descendant can undo one. */
+ul[data-type="taskList"] li[data-checked="true"] > div > :not([data-type="taskList"]) {
+    text-decoration: line-through;
+    color: var(--color-muted-foreground);
+}
+
+ul[data-type="taskList"] ul[data-type="taskList"] {
+    padding-left: 1.5em;
+}
+
+/* WebKit reads no flow-root list-item; layout containment is the item's own formatting context there. */
+@supports not (display: flow-root list-item) {
+    .eigen-prose li:has(:where(.figure[data-layout^="wrap"])),
+    .tiptap li:has(:where(.figure[data-layout^="wrap"])) {
+        contain: layout;
+    }
+}
+
+/* ===== Equations ===== */
+
+/* Every <math> Eigen draws, in the editor, its panel and an export. */
+math {
+    font-family: var(--font-math);
+}
+
+/* MathML's own cell spacing, which Tailwind's reset takes away, so a matrix's columns touch. An equations table's
+   cells meet at their alignment point, as Word's do. */
+mtd {
+    padding: 0.5ex 0.4em;
+}
+
+mtable[displaystyle="true"] > mtr > mtd {
+    padding-inline: 0;
+}
+
+/* The writer aligns an equations table as Word's & marks do: right of the first, left of the next, by turns, and a
+   cases table's columns left. Browsers leave columnalign to CSS and center every cell. */
+mtable[displaystyle="true"] > mtr > mtd:nth-child(odd) {
+    text-align: right;
+}
+
+mtable[displaystyle="true"] > mtr > mtd:nth-child(even),
+mtable[columnalign="left"] > mtr > mtd {
+    text-align: left;
+}
+
+/* MathML Core, which Chrome implements and names `display: block math`, lays a cell's content out as a block, which
+   only the -webkit- values move (in WebKit they break the row), and draws no menclose, which WebKit and Firefox draw
+   themselves. Each notation's line is a border or a background layer of its own, so any set of them combines. The HTML
+   download needs this block in Chrome; WeasyPrint skips @supports, and the PDF draws an equation as SVG anyway. */
+@supports (display: block math) {
+    mtable[displaystyle="true"] > mtr > mtd:nth-child(odd) {
+        text-align: -webkit-right;
+    }
+
+    mtable[displaystyle="true"] > mtr > mtd:nth-child(even),
+    mtable[columnalign="left"] > mtr > mtd {
+        text-align: -webkit-left;
+    }
+
+    menclose {
+        --strike-horizontal: none;
+        --strike-vertical: none;
+        --strike-up: none;
+        --strike-down: none;
+        padding: 0.1em 0.15em;
+        background-image: var(--strike-horizontal), var(--strike-vertical), var(--strike-up), var(--strike-down);
+    }
+
+    menclose[notation~="top"] {
+        border-top: 0.06em solid;
+    }
+
+    menclose[notation~="bottom"] {
+        border-bottom: 0.06em solid;
+    }
+
+    menclose[notation~="left"] {
+        border-left: 0.06em solid;
+    }
+
+    menclose[notation~="right"] {
+        border-right: 0.06em solid;
+    }
+
+    menclose[notation~="horizontalstrike"] {
+        --strike-horizontal: linear-gradient(
+            transparent calc(50% - 0.03em),
+            currentColor 0 calc(50% + 0.03em),
+            transparent 0
+        );
+    }
+
+    menclose[notation~="verticalstrike"] {
+        --strike-vertical: linear-gradient(
+            to right,
+            transparent calc(50% - 0.03em),
+            currentColor 0 calc(50% + 0.03em),
+            transparent 0
+        );
+    }
+
+    menclose[notation~="updiagonalstrike"] {
+        --strike-up: linear-gradient(
+            to top left,
+            transparent calc(50% - 0.03em),
+            currentColor 0 calc(50% + 0.03em),
+            transparent 0
+        );
+    }
+
+    menclose[notation~="downdiagonalstrike"] {
+        --strike-down: linear-gradient(
+            to top right,
+            transparent calc(50% - 0.03em),
+            currentColor 0 calc(50% + 0.03em),
+            transparent 0
+        );
+    }
+}
+
+/* An inline atom, so the comment mark's button sits in its corner. */
+.tiptap .equation {
+    position: relative;
+}
+
+/* A displayed equation takes its line, centered, in the editor and the HTML exports; as the figure, a full-width box on
+   the bottom of its line keeps ProseMirror's trailing break on that line. */
+.eigen-prose .equation[data-display] {
+    display: inline-flex;
+    justify-content: center;
+    width: 100%;
+    vertical-align: bottom;
+    /* Two in a row part by a paragraph's gap (p + p), or one's limits touch the next. */
+    margin-block: 0.25em;
+}
+
+/* An empty equation, in the editor and its panel. */
+.equation-placeholder {
+    display: inline-block;
+    width: 0.8em;
+    height: 1em;
+    vertical-align: -0.15em;
+    border: 1px dashed currentColor;
+    opacity: 0.5;
+}
+
+/* An empty argument's box, which only the editor and its panel draw. */
+.equation-slot {
+    opacity: 0.5;
+}
+
+/* ===== Dark mode — follows app theme (.dark class), not OS preference ===== */
+/* For shadow DOM usage: won't apply (correct — preview has its own white container) */
+.dark .eigen-prose:not(.eigen-paper *) {
+    /* Not on the light-pinned paper (.eigen-paper in the shared stylesheet): the docs editor's page stays light. */
+    color: #e4e4e7;
+
+    blockquote {
+        border-color: #3f3f46;
+    }
+
+    hr {
+        border-color: #3f3f46;
+    }
+
+    code {
+        background-color: #27272a;
+        color: #f87171;
+    }
+
+    th,
+    td {
+        border-color: #3f3f46;
+    }
+
+    th {
+        background-color: #27272a;
+    }
+}
+
+/* The grays the shared block sets, which a bare editor (Drive's Markdown editor) draws too. */
+.dark .eigen-prose:not(.eigen-paper *),
+.dark .tiptap:not(.eigen-paper *) {
+    blockquote,
+    h5,
+    h6,
+    p[data-type="subtitle"] {
+        color: #a1a1aa;
+    }
+}
+
+/* ===== Comment highlights (shared across apps) ===== */
+
+.tiptap .comment-highlight {
+    cursor: pointer;
+    border-radius: 2px;
+}
+
+.tiptap .comment-highlight:hover {
+    filter: brightness(0.95);
+}
+
+/* The page break's rule and label are screen chrome; print drops them and the break starts the next
+   page. The doc export embeds this stylesheet and WeasyPrint renders print media, so these rules hold
+   for the PDF too. */
+@media print {
+    .tiptap .page-break {
+        break-after: page;
+        margin: 0;
+        border: none;
+    }
+
+    .tiptap .page-break::after {
+        content: none;
+    }
+}

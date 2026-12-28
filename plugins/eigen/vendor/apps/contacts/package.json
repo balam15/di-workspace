@@ -1,0 +1,16 @@
+{
+  "name": "@apps/contacts",
+  "version": "0.0.1",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "bunx --bun vite",
+    "build": "bunx --bun vite build",
+    "test": "bun test --isolate",
+    "typecheck": "bun check --no-script"
+  },
+  "dependencies": {
+    "@workspace/lib": "workspace:*",
+    "@workspace/ui": "workspace:*"
+  }
+}

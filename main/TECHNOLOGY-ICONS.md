@@ -1,0 +1,7 @@
+# DI Inventory RC4 — technology logos
+
+The patch changes the main application only. It does not change the database, Nginx, deployment scripts, Draw.io, Jenkinsfile or current package-lock.json. The existing RC3 Jenkins lockfile stage resolves the four pinned dev-only icon packages from registry.npmjs.org and archives the new lockfile. Commit that archived lockfile after a successful build.
+
+SVG Logos (gilbarbara), Devicon, Simple Icons and Google Cloud Icons supply existing brand artwork; these are curated distributions, not a claim of direct vendor verification for every SVG. The generator copies the artwork into public/icons/technology during the offline build; runtime serves files from /di-inventory/icons/technology/. The manifest makes missing optional logos text-only, and the build fails if required logos cannot be extracted. Docker and Docker Swarm share Docker artwork, but their labels and counts are separate. RHCOS uses the Red Hat brand. Unknowns remain text; no logos are drawn from guesses. Native platform dropdown remains native and displays the selected icon alongside it. CSV remains plain data. Diagram XML and editor behavior are unchanged.
+
+The SVG artwork and generated manifest are produced by Jenkins; no SVG CDN, browser calls to Iconify, external image build, or additional firewall allowlist is needed. The Dockerfile includes the previously applied runtime Prisma CLI cleanup. Review source differences before committing, since the working repository is not accessible from this environment.

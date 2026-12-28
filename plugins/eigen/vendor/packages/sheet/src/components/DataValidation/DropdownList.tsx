@@ -1,0 +1,87 @@
+// The list a drop-down validation rule offers, opened from the chevron the grid paints on the focus cell, with the
+// items the cell holds ticked. A pick types the item into the cell and closes the list; a rule that allows several
+// keeps it open and types the ticked items in the list's order. The menu hangs off a hidden anchor the hit test moves
+// to the cell, and the selection overlay mounts it.
+
+import {
+    DropdownMenu,
+    DropdownMenuCheckboxItem,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from '@workspace/ui/components/dropdown-menu';
+import { useContext, useMemo } from 'react';
+import { WorkbookContext } from '../../context';
+import { dropdownItems, getCellDataValidation, scalarText } from '../../state';
+import { typeCell } from '../../state/writers/typing';
+
+export function DropdownList() {
+    const { context, setContext } = useContext(WorkbookContext);
+    const open = !!context.validationListOpen;
+
+    const cellInfo = useMemo(() => {
+        if (!open) return null;
+        const last = context.selections?.at(-1);
+        const row = last?.row_focus;
+        const column = last?.column_focus;
+        if (row == null || column == null) return null;
+        const rule = getCellDataValidation(context, row, column);
+        if (!rule) return null;
+        const list = [...dropdownItems(context, rule)];
+        const allowsSeveral = rule.type2 === 'true';
+        const sheet = context.book.sheet(context.currentSheetId);
+        const text = sheet ? scalarText(sheet, row, column) : '';
+        const selected = text !== '' ? text.split(',') : [];
+        return { row, column, list, allowsSeveral, selected };
+    }, [open, context]);
+
+    // The hint card hangs over the same corner of the cell and hides while this flag is set.
+    const setOpen = (next: boolean) => {
+        setContext((ctx) => {
+            ctx.validationListOpen = next;
+        });
+    };
+
+    const pick = (item: string, ticked: boolean) =>
+        setContext((ctx, apply) => {
+            if (!cellInfo) return;
+            const { row, column, list, allowsSeveral, selected } = cellInfo;
+            const kept = new Set(selected.filter((held) => held !== item));
+            if (ticked) kept.add(item);
+            const typed = allowsSeveral ? list.filter((listed) => kept.has(listed)).join(',') : item;
+            if (typeCell(ctx, apply, row, column, typed) && !allowsSeveral) ctx.validationListOpen = false;
+        });
+
+    return (
+        <DropdownMenu open={open} onOpenChange={setOpen}>
+            {/* The chevron is painted on the canvas, so Radix places the menu against this box, which cellFocus moves
+                to the focus cell. */}
+            <DropdownMenuTrigger asChild>
+                <div id="sheet-validation-list-anchor" style={{ display: 'none' }} tabIndex={-1} aria-hidden="true" />
+            </DropdownMenuTrigger>
+            {/* React events bubble through the portal, and the class keeps a click on an item from selecting the cell
+                under the menu. */}
+            <DropdownMenuContent align="start" className="sheet-mousedown-cancel text-xs">
+                {cellInfo?.list.map((item) => {
+                    if (cellInfo.allowsSeveral) {
+                        return (
+                            <DropdownMenuCheckboxItem
+                                key={item}
+                                checked={cellInfo.selected.includes(item)}
+                                onCheckedChange={(ticked) => pick(item, ticked === true)}
+                                onSelect={(e) => e.preventDefault()}
+                            >
+                                {item}
+                            </DropdownMenuCheckboxItem>
+                        );
+                    }
+                    return (
+                        <DropdownMenuItem key={item} onSelect={() => pick(item, true)}>
+                            {item}
+                        </DropdownMenuItem>
+                    );
+                })}
+            </DropdownMenuContent>
+        </DropdownMenu>
+    );
+}

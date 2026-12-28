@@ -1,0 +1,15 @@
+# DI Inventory 1.3.0 RC3 — Jenkins strict build
+
+Apply this patch over RC2 in nom-nom. Draw.io, Nginx, DB container/port and data are not changed. Main app only.
+
+* Jenkins pipeline 04 accepts only `imageTag` (default `1.3.0-rc3-slim`).
+* Node image is fetched from Nexus. npm dependencies are fetched from `https://registry.npmjs.org/` only. `apt-get` and Prisma binary CDN are no longer required by this Dockerfile.
+* The existing RC2 lockfile is deliberately retained as an input to the Jenkins `Resolve NPM Lockfile` stage. The stage resolves the pinned Prisma 7.6.0/pg dependencies via npm, validates all tarball sources and integrity fields, archives the resulting lock and passes it to `npm ci`. After the first successful resolution, copy the archived package-lock.json back into main/ and commit it to GitLab. Do not use a stale RC2 lock for direct npm ci or a manual image build.
+* `npm ci --ignore-scripts` prevents install hooks from downloading engines. Generation uses the Rust-free Prisma 7 legacy JS generator to retain existing imports. `PRISMA_SCHEMA_ENGINE_BINARY=/bin/false` is scoped ONLY to the generate command as a fail-closed override of Prisma 7.6 CLI's unconditional engine-presence check. It is not a real engine; any invocation fails. No TLS or integrity bypass. `prisma migrate diff` and `db push` are not used. `prisma/init.sql` matches the eight RC2 models; bootstrap applies DDL under the existing advisory lock. No destructive migration.
+* The build runs generation, local regression tests, Next.js build and offline production dependency pruning with `RUN --network=none`. The Jenkins agent must support per-instruction network isolation; fail rather than remove this gate. Runtime includes production dependencies explicitly to support both the standalone server and bootstrap, so image size may be higher than RC2's traced runtime.
+* The integration gate exercises disposable PostgreSQL and two replicas, including auth, cookies, all inventory CRUD, configuration, tools, diagrams, conflicts and RBAC. Push/deploy occurs only after the gate succeeds.
+* Existing `/data-app/config/di-inventory/credentials.sh` must contain the working DB_PASSWORD (16+ alphanumeric characters), shared APP_SECRET (64+ hex characters), and initial ADMIN_PASSWORD (14+ chars); root-owned mode 600. Do not commit actual credentials. DB remains DEVDBGITLAB01:5437. Do not reset or recreate the database.
+
+## Validation performed in preparation environment
+
+20/20 Node regression tests passed, including DDL model/column/index comparison and lock guard. TypeScript transpile syntax: 41 files, zero errors. Shell syntax: modified scripts and eight Jenkins multiline shell blocks passed. Registry guard passed for original RC2 lock URLs. No npm access (DNS resolution unavailable) and no Podman/Docker or PostgreSQL server in preparation environment; therefore Prisma 7 installation/generation, full Next build, integration and runtime remain unverified. This is an RC, not stable. The four high npm findings in the earlier build are not claimed fixed; review fresh dependency audit results before stable promotion. No `npm audit fix --force`.

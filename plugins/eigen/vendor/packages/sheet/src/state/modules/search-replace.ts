@@ -1,0 +1,85 @@
+// Find over the workbook. collectMatches lists every cell of the book whose shown value matches, sheet by sheet in tab
+// order, and the highlight and reveal calls act on those matches, as Replace does through the text a cell matches by.
+// The Workbook's imperative API exposes them to the shared find bar, the same bar Docs uses.
+
+import { buildSearchRegex } from '@workspace/lib/doc-search';
+import { columnIndexToLabel } from '@workspace/lib/sheets';
+import type { DocSearchOptions } from '@workspace/lib/types/doc-search';
+import type { Sheet } from '../../engine/book/handle';
+import type { Context } from '../context';
+import type { SearchHighlight, SearchResult } from '../types';
+import { changeSheet } from '../view';
+import { scalarText } from './cell';
+import { normalizeSelection } from './selection';
+
+// The matching cells of the shown sheets, in tab order then row by row, one per cell as in Excel and Sheets. It changes
+// nothing, as search() needs.
+export function collectMatches(ctx: Context, query: string, opts: DocSearchOptions): SearchResult[] {
+    const regex = buildSearchRegex(query, opts);
+    if (regex == null) return [];
+
+    const out: SearchResult[] = [];
+    for (const sheet of ctx.book.sheets()) {
+        if (sheet.fields.hide === 1) continue;
+        const found: SearchResult[] = [];
+        for (const { r, c } of sheet.values()) {
+            const text = matchText(sheet, r, c);
+            if (text === '') continue;
+            // The search regex is global, so each test starts again from the text's first character.
+            regex.lastIndex = 0;
+            if (!regex.test(text)) continue;
+            found.push({
+                r,
+                c,
+                sheetId: sheet.id,
+                sheetName: sheet.fields.name,
+                cellPosition: `${columnIndexToLabel(c)}${r + 1}`,
+                value: text,
+            });
+        }
+        // A spread would pass every match as an argument, which overflows the stack on a sheet of many matches.
+        for (const match of found.sort((a, b) => a.r - b.r || a.c - b.c)) out.push(match);
+    }
+    return out;
+}
+
+// The text a cell matches by and a replace rewrites: a date, a boolean and a percent as it shows, any other value as
+// it is.
+export function matchText(sheet: Sheet, r: number, c: number): string {
+    const value = sheet.value(r, c);
+    const display = sheet.display(r, c);
+    const typed =
+        typeof value === 'boolean' ||
+        (typeof value === 'number' && (sheet.date(r, c) !== null || display.includes('%')));
+    return typed ? display : scalarText(sheet, r, c);
+}
+
+export function setSearchHighlights(ctx: Context, cells: SearchHighlight[]) {
+    ctx.searchHighlights = cells;
+    if (cells.length === 0) ctx.searchActive = null;
+}
+
+// Centers the match so the floating find bar can't cover it. The scroll surface clamps the request, so a stale match
+// out of range scrolls nowhere.
+function centerCellInView(ctx: Context, r: number, c: number) {
+    const rowBottom = ctx.visibledatarow[r];
+    const colRight = ctx.visibledatacolumn[c];
+    if (rowBottom == null || colRight == null) return;
+    const rowTop = r - 1 < 0 ? 0 : ctx.visibledatarow[r - 1];
+    const colLeft = c - 1 < 0 ? 0 : ctx.visibledatacolumn[c - 1];
+    ctx.scrollRequest = {
+        top: Math.max(0, (rowTop + rowBottom) / 2 - ctx.cellmainHeight / 2),
+        left: Math.max(0, (colLeft + colRight) / 2 - ctx.cellmainWidth / 2),
+    };
+}
+
+// changeSheet derives the target sheet's geometry first, so centerCellInView reads the right one.
+export function revealSearchMatch(ctx: Context, cell: SearchHighlight) {
+    if (cell.sheetId !== ctx.currentSheetId) {
+        changeSheet(ctx, cell.sheetId);
+        if (ctx.currentSheetId !== cell.sheetId) return;
+    }
+    ctx.selections = normalizeSelection(ctx, [{ row: [cell.r, cell.r], column: [cell.c, cell.c] }]);
+    ctx.searchActive = cell;
+    centerCellInView(ctx, cell.r, cell.c);
+}

@@ -1,0 +1,667 @@
+/* Sheet-overlay colour facts. The grid's own look (--sheet-grid-line, --sheet-header-background,
+   -text and -highlight, --sheet-cell-text, --sheet-selection-fill, --sheet-editor-*) is shared with
+   the chart Edit data grid, so it lives in ui's globals.css. The canvas draws the header text black,
+   while the DOM header chrome (hover, selection, the column menu's chevron) stays #5e5e5e, its own
+   --sheet-header-chrome. Colours that equal an app theme token in light mode (white surfaces and
+   background-coloured halos → --background/--popover, header selection borders → --selection-handle)
+   reference the token directly at the callsite instead. */
+:root {
+    --sheet-scrollbar-thumb: #babac0;
+    --sheet-header-chrome: #5e5e5e;
+    --sheet-funcrange-border: #5e5e5e;
+    --sheet-formula-string: forestgreen;
+    --sheet-freeze-handle: #ddd;
+    --sheet-freeze-line: #ccc;
+}
+
+.sheet-overlay {
+    position: absolute;
+    width: 100%;
+    height: 100%;
+    outline-style: none;
+    /* Invisible grab geometry, named once so the rules below derive from it rather than
+       from hand-typed offsets: the total width of the drag-to-move band, and the total
+       side of the fill handle's grab square. src/test/components/SheetOverlay pins both. */
+    --sheet-grab-band: 6px;
+    --sheet-grab-band-out: 4px;
+    --sheet-fill-grab: 14px;
+}
+
+.sheet-cell-area {
+    border-collapse: collapse;
+    position: relative;
+    overflow: auto;
+    /* No rubber-band overscroll: the canvas repaints on rAF and can't follow an
+       elastic bounce, which would briefly tear the grid away from the overlays. */
+    overscroll-behavior: none;
+    outline-style: none;
+    cursor: default;
+    scrollbar-width: thin;
+    scrollbar-color: var(--sheet-scrollbar-thumb) transparent;
+}
+
+.sheet-cell-area::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+    background-color: transparent;
+}
+
+.sheet-cell-area::-webkit-scrollbar-track {
+    background-color: transparent;
+}
+
+.sheet-cell-area::-webkit-scrollbar-thumb {
+    background-color: var(--sheet-scrollbar-thumb);
+    border-radius: 16px;
+}
+
+.sheet-cell-area::-webkit-scrollbar-button {
+    display: none;
+}
+
+/* Body overlay layer: a 0×0 sticky anchor pinned to the scrollport origin. It
+   holds the pane-region viewports (OverlayRegion) whose translated content divs
+   carry the selection box, cell editor, presence, fill handle, images, etc., so
+   they track the scroll bus in lockstep with the rAF canvas redraw instead of
+   scrolling natively (which drifts a frame) and clip below frozen panes. The
+   anchor is 0×0 with overflow visible and the regions are pointer-events none,
+   so the grid is never covered — empty-grid clicks fall through to
+   .sheet-cell-area. */
+.sheet-cell-overlay-layer {
+    position: sticky;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 0;
+    overflow: visible;
+    /* Each region's translated content div is an atomic stacking context, so the
+       children's z-indexes (8-30) can no longer individually lift them above the
+       later full-size cell-flow spacer sibling (z auto) — without this the spacer
+       shadows every interactive overlay (fill handle, editor, images) from
+       hit-testing. z 1 lifts the whole layer above it; the children's relative
+       order inside is unchanged. */
+    z-index: 1;
+}
+
+/* The pane-region wrappers are pointer-events none (full-size hit rects that
+   must not shadow the grid); interactive overlay elements that relied on the
+   default value re-enable themselves here. */
+.sheet-cell-selected-move,
+.sheet-change-size-line,
+.sheet-freeze-drag-line,
+.sheet-cols-change-size,
+.sheet-rows-change-size,
+.sheet-cols-freeze-handle,
+.sheet-rows-freeze-handle,
+.sheet-col-header-hover .header-arrow,
+.sheet-formula-functionrange-highlight .sheet-copy,
+.sheet-formula-functionrange-highlight .sheet-highlight {
+    pointer-events: auto;
+}
+
+.sheet-row-body {
+    display: flex;
+    flex-direction: row;
+}
+
+.sheet-row-header {
+    position: relative;
+    flex-shrink: 0;
+    outline-style: none;
+    color: var(--sheet-header-chrome);
+    overflow: hidden;
+    padding: 0;
+    margin-top: -2px;
+    padding-top: 2px;
+    cursor: default;
+    width: 45px;
+}
+
+/* Header hover/selected highlights live inside 0x0 pane-region content divs
+   (grid coordinates), so their cross-axis size is inline, not %-based. */
+.sheet-row-header-hover {
+    position: absolute;
+    z-index: 11;
+    border: 0 none;
+    left: 0;
+    display: none;
+    background-color: var(--sheet-header-highlight);
+}
+
+.sheet-row-header-selected {
+    position: absolute;
+    z-index: 10;
+    border-right: 1px solid var(--selection-handle);
+    left: 0;
+    display: none;
+    background-color: var(--sheet-header-highlight);
+}
+
+.sheet-col-header-wrap {
+    display: flex;
+    flex-direction: row;
+}
+
+.sheet-col-header {
+    color: var(--sheet-header-chrome);
+    overflow: hidden;
+    padding: 0;
+    cursor: default;
+    flex: 1;
+    height: 19px;
+    outline-style: none;
+    position: relative;
+}
+
+.sheet-col-header-hover {
+    color: var(--sheet-header-chrome);
+    cursor: default;
+    position: absolute;
+    z-index: 11;
+    border: 0 none;
+    top: 0;
+    display: none;
+    background-color: var(--sheet-header-highlight);
+}
+
+.sheet-col-header-hover .header-arrow {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translate(0%, -44%);
+}
+
+.sheet-col-header-selected {
+    color: var(--sheet-header-chrome);
+    cursor: default;
+    position: absolute;
+    z-index: 10;
+    border-bottom: 1px solid var(--selection-handle);
+    top: 0;
+    display: none;
+    background-color: var(--sheet-header-highlight);
+}
+
+.sheet-left-top {
+    width: 44.5px;
+    height: 18.5px;
+    border: solid 0 var(--sheet-grid-line);
+    position: relative;
+    padding-top: 0;
+    border-width: 0 1px 1px 0;
+    padding-left: 0;
+    cursor: pointer;
+    background-color: var(--background);
+}
+
+.sheet-cell-selected-focus {
+    position: absolute;
+    pointer-events: none;
+    z-index: 14;
+    margin: 0px 0 0 0px;
+    background: var(--sheet-selection-fill);
+    display: none;
+}
+
+.sheet-selection-copy {
+    position: absolute;
+    pointer-events: none;
+    z-index: 18;
+    border: none;
+    margin: 0px 0 0 0px;
+}
+
+.sheet-selection-copy .sheet-copy {
+    position: absolute;
+    z-index: 18;
+    background-color: transparent;
+}
+
+.sheet-selection-copy-hc {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    border: 2px dashed var(--selection-handle);
+    z-index: 8;
+}
+
+.sheet-selection-highlight {
+    position: absolute;
+    z-index: 14;
+    border: none;
+    margin: 0px 0 0 0px;
+}
+
+/* In-document search highlight: positioning only. The amber wash + active ring come from the
+   shared .eigen-search-match / -active classes (single source, packages/ui globals.css). */
+.sheet-search-highlight {
+    position: absolute;
+    pointer-events: none;
+    z-index: 13;
+    box-sizing: border-box;
+}
+
+.sheet-cell-selected-extend {
+    position: absolute;
+    pointer-events: none;
+    z-index: 16;
+    border: 1px dashed var(--selection-handle);
+    margin: -1px 0 0 -1px;
+    display: none;
+}
+
+.sheet-cell-selected-move {
+    cursor: move;
+    position: absolute;
+    z-index: 16;
+    border: 2px solid var(--selection-handle);
+    margin: -1px 0 0 -1px;
+    display: none;
+}
+
+.sheet-cell-selected {
+    position: absolute;
+    pointer-events: none;
+    z-index: 15;
+    border: 1px solid var(--selection-handle);
+    margin: -1px 0 0 -1px;
+    background: var(--sheet-selection-fill);
+    display: none;
+    box-sizing: content-box;
+}
+
+/* Halo just inside the selection border, so it stays readable over a dark cell. */
+.sheet-cs-inner-border {
+    pointer-events: none;
+    border: 1px solid var(--background);
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    right: 0;
+}
+
+/* The visible square, 6px, sitting 5px past the selection's bottom-right corner.
+   Its hit target is the ::after below, not this box. z 16 keeps it above
+   .sheet-cs-draghandle (15), so the corner fills rather than moves. */
+.sheet-cs-fillhandle {
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    bottom: -5px;
+    right: -5px;
+    cursor: crosshair;
+    background-color: var(--selection-handle);
+    border: solid 1px var(--background);
+    z-index: 16;
+    pointer-events: auto;
+}
+
+/* Invisible grab area, --sheet-fill-grab on a side, centred on the selection corner
+   rather than on the square. Insets run from the handle's padding box, which spans
+   0-4px outward from that corner (a 6px border-box square offset 5px out, 1px border):
+   -2px puts 6px of the grab outside, 1px more than the square already reaches, and the
+   calc spends the rest inside the selection, where a mis-hit is cheap. */
+.sheet-cs-fillhandle::after {
+    content: "";
+    position: absolute;
+    --sheet-fill-grab-inner: calc(6px - var(--sheet-fill-grab));
+    inset: var(--sheet-fill-grab-inner) -2px -2px var(--sheet-fill-grab-inner);
+}
+
+/* A painted cell glyph under the pointer outranks both handles — OverlayVisuals
+   leaves that press to the cell area — so their cursors stand down with it and
+   the cell area's own (pointer on a chevron or tick box) shows through. */
+.sheet-cell-area[data-glyph-hover] .sheet-cs-draghandle,
+.sheet-cell-area[data-glyph-hover] .sheet-cs-fillhandle {
+    cursor: inherit;
+}
+
+/* Invisible grab band for drag-to-move; the selection's own 1px border is the
+   visual. Nothing is painted here, an empty box hit-tests all the same. */
+.sheet-cs-draghandle {
+    position: absolute;
+    cursor: move;
+    z-index: 15;
+    pointer-events: auto;
+    --sheet-grab-band-offset: calc(var(--sheet-grab-band-out) * -1);
+}
+
+/* --sheet-grab-band thick, straddling the selection border: --sheet-grab-band-out
+   reaches outside, the remainder inside. Outward must stay at 4px — the fork's original
+   offset — or clicks on a neighbouring cell start being swallowed. Inward is the cheaper
+   side (a press that never travels dragCellThreshold leaves the selection untouched, see
+   state/modules/move-cells.ts) but it is not free: a click landing there no longer
+   collapses a multi-cell selection to that cell, so keep it small. */
+.sheet-cs-draghandle-top {
+    top: var(--sheet-grab-band-offset);
+    left: var(--sheet-grab-band-offset);
+    right: var(--sheet-grab-band-offset);
+    height: var(--sheet-grab-band);
+}
+
+.sheet-cs-draghandle-bottom {
+    bottom: var(--sheet-grab-band-offset);
+    left: var(--sheet-grab-band-offset);
+    right: var(--sheet-grab-band-offset);
+    height: var(--sheet-grab-band);
+}
+
+.sheet-cs-draghandle-left {
+    top: var(--sheet-grab-band-offset);
+    bottom: var(--sheet-grab-band-offset);
+    left: var(--sheet-grab-band-offset);
+    width: var(--sheet-grab-band);
+}
+
+.sheet-cs-draghandle-right {
+    top: var(--sheet-grab-band-offset);
+    bottom: var(--sheet-grab-band-offset);
+    right: var(--sheet-grab-band-offset);
+    width: var(--sheet-grab-band);
+}
+
+.sheet-input-box {
+    position: absolute;
+    font: inherit;
+    font-size: 13px;
+    z-index: 15;
+    display: flex;
+    flex-direction: column;
+}
+
+.sheet-input-box-inner {
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    max-height: 9900px;
+    max-width: 9900px;
+    border: 1px var(--sheet-editor-border) solid;
+    padding: 0 2px;
+    margin: 0;
+    resize: none;
+    overflow: hidden;
+    white-space: pre-wrap;
+    outline: none;
+    -webkit-box-shadow: 0 2px 5px var(--sheet-editor-shadow);
+    -moz-box-shadow: 0 2px 5px var(--sheet-editor-shadow);
+    box-shadow: 0 2px 5px var(--sheet-editor-shadow);
+    word-wrap: break-word;
+    background-color: var(--background);
+    right: auto;
+    overflow-y: auto;
+    box-sizing: border-box;
+}
+
+.sheet-cell-input {
+    width: 100%;
+    margin: 0;
+    outline: none;
+    cursor: text;
+    white-space: pre-wrap;
+}
+
+.sheet-formula-text-color {
+    color: var(--sheet-cell-text);
+}
+
+.sheet-formula-text-string {
+    color: var(--sheet-formula-string);
+}
+
+.sheet-cell-flow {
+    margin: 0;
+    padding: 0;
+    border: none 0;
+    position: relative;
+    touch-action: manipulation;
+}
+
+.sheet-cell-flow-clip {
+    border-collapse: collapse;
+    cursor: default;
+    /* Shrink-wrap the content (the sheettable spacer) instead of a fixed 5,000,000px, which
+       forced the horizontal scroll area to 5M px regardless of the real sheet width. */
+    width: max-content;
+    touch-action: manipulation;
+    overflow: hidden;
+}
+
+.sheet-cell-flow-col {
+    margin: 0;
+    padding: 0;
+    border: none 0;
+    position: relative;
+    touch-action: manipulation;
+    overflow: hidden;
+    float: left;
+    direction: ltr;
+}
+
+.sheet-cell-table {
+    position: relative;
+    text-align: left;
+    font-size: 11pt;
+    color: var(--sheet-cell-text);
+    text-decoration: none;
+}
+
+.sheet-cols-change-size,
+.sheet-rows-change-size,
+.sheet-change-size-line,
+.sheet-cols-freeze-handle,
+.sheet-rows-freeze-handle,
+.sheet-freeze-drag-line {
+    -webkit-user-drag: none;
+    user-select: none;
+    position: absolute;
+    z-index: 12;
+}
+
+/* Cross-axis size is inline (the handles live inside 0x0 pane-region content
+   divs, where % height/width resolves to 0). */
+.sheet-cols-change-size {
+    width: 5px;
+    top: 0;
+    background: var(--selection-handle);
+    cursor: ew-resize;
+    opacity: 0;
+}
+
+.sheet-rows-change-size {
+    left: 0;
+    height: 5px;
+    background: var(--selection-handle);
+    cursor: ns-resize;
+    opacity: 0;
+}
+
+.sheet-change-size-line {
+    border-color: var(--selection-handle);
+    border-style: solid;
+    z-index: 15;
+    cursor: ew-resize;
+}
+
+.sheet-cols-freeze-handle {
+    position: absolute;
+    left: 0;
+    width: 3px;
+    height: 100%;
+    background-color: var(--sheet-freeze-handle);
+    cursor: grab;
+    z-index: 20;
+}
+
+.sheet-rows-freeze-handle {
+    position: absolute;
+    top: 0;
+    height: 3px;
+    width: 100%;
+    background-color: var(--sheet-freeze-handle);
+    cursor: grab;
+    z-index: 20;
+}
+
+.sheet-freeze-drag-line {
+    border-color: var(--sheet-freeze-line);
+    border-style: solid;
+    z-index: 15;
+    cursor: ew-resize;
+}
+
+.sheet-selection-copy-top {
+    left: 0;
+    right: 0;
+    height: 2px;
+    top: 0;
+    background-position: bottom;
+}
+
+.sheet-selection-copy-right {
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    right: 0;
+}
+
+.sheet-selection-copy-bottom {
+    left: 0;
+    right: 0;
+    height: 2px;
+    bottom: 0;
+}
+
+.sheet-selection-copy-left {
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    left: 0;
+    background-position: right;
+}
+
+.sheet-formula-functionrange-highlight .sheet-copy {
+    background-image: none;
+    background-color: var(--selection-handle);
+    position: absolute;
+    z-index: 18;
+    cursor: move;
+    opacity: 0.9;
+    box-sizing: content-box;
+}
+
+.sheet-formula-functionrange-highlight .sheet-selection-copy-top {
+    top: -2px;
+    border-top: 2px solid var(--background);
+    border-bottom: 2px solid var(--background);
+}
+
+.sheet-formula-functionrange-highlight .sheet-selection-copy-right {
+    right: -2px;
+    border-left: 2px solid var(--background);
+    border-right: 2px solid var(--background);
+}
+
+.sheet-formula-functionrange-highlight .sheet-selection-copy-bottom {
+    bottom: -2px;
+    border-top: 2px solid var(--background);
+    border-bottom: 2px solid var(--background);
+}
+
+.sheet-formula-functionrange-highlight .sheet-selection-copy-left {
+    left: -2px;
+    border-left: 2px solid var(--background);
+    border-right: 2px solid var(--background);
+}
+
+.sheet-formula-functionrange-highlight .sheet-selection-copy-hc {
+    border: 2px solid var(--sheet-funcrange-border);
+    opacity: 0.03;
+    z-index: initial;
+}
+
+.sheet-selection-highlight-lt {
+    left: -3px;
+    top: -3px;
+    cursor: se-resize;
+}
+
+.sheet-selection-highlight-rt {
+    right: -3px;
+    top: -3px;
+    cursor: ne-resize;
+}
+
+.sheet-selection-highlight-lb {
+    left: -3px;
+    bottom: -3px;
+    cursor: ne-resize;
+}
+
+.sheet-selection-highlight-rb {
+    right: -3px;
+    bottom: -3px;
+    cursor: se-resize;
+}
+
+.sheet-formula-functionrange-highlight .sheet-highlight {
+    position: absolute;
+    z-index: 19;
+    border: 1px solid var(--background);
+    background: var(--selection-handle);
+    width: 6px;
+    height: 6px;
+}
+
+/* A peer's ring is placed by the code that places your own selection (cellSelection) and drawn with the
+   shared remote-ring classes from @workspace/ui (.eigen-selection-ring / .eigen-selection-ring-peer),
+   one CSS source with vector, slides and stickies. Only its offset and the label's place are sheets-specific. */
+.sheet-presence-selection {
+    position: absolute;
+}
+
+/* Cells abut, so the shared ring's 4px offset would bleed into the neighbouring cells. The ring hugs the
+   cell from inside, so the cell area's edge on row 1 and column A and a frozen pane's edge never cut it. */
+.sheet-presence-selection.eigen-selection-ring {
+    outline-offset: -1px;
+}
+
+/* The name chip (@workspace/ui PresenceLabel) is position-neutral, so the overlay places it above the box.
+   On a pane's first row nothing shows above the box, so there it hangs below it. */
+.sheet-presence-selection .collaboration-cursor__label {
+    position: absolute;
+    top: -1.4em;
+    left: 0;
+}
+
+.sheet-presence-selection.sheet-presence-first-row .collaboration-cursor__label {
+    top: 100%;
+    border-radius: 0 3px 3px 3px;
+}
+
+/* Invisible anchor for the validation dropdown's Radix portal — the chevron a
+   list-validated cell shows is canvas paint, and the canvas hit-test opens the
+   menu, so this box wants no ink and no clicks of its own. */
+#sheet-validation-list-anchor {
+    display: none;
+    width: 20px;
+    height: 20px;
+    position: absolute;
+    /* Radix hands focus back to the trigger when the menu closes; on an anchor
+       with nothing in it the focus ring is the only thing that would show. */
+    outline: none;
+}
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
+    white-space: nowrap;
+}

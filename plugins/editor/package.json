@@ -1,0 +1,18 @@
+{
+  "name": "di-workspace-editor",
+  "version": "1.0.0-rc3",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "jszip": "3.10.1",
+    "pdfjs-dist": "6.5.438",
+    "typescript": "5.9.3",
+    "docx-preview": "0.3.6",
+    "@office-kit/pptx": "0.28.0",
+    "@office-kit/pptx-preview": "0.21.0",
+    "esbuild-wasm": "0.25.12"
+  }
+}

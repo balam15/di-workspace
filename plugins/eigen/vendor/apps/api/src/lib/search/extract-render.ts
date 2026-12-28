@@ -1,0 +1,133 @@
+// A collab document's body text for the search index, cut to the index's byte budget. It runs in the transform
+// process, so it reaches neither the Mount nor the transform seam. Each heavy reader loads through a dynamic import, so
+// a doc's extract never loads the sheet engine; the React-free chart reader is a static import. A workbook is read as
+// one book. Light reads, such as a Stickies board or a chat, stay on the main thread.
+
+import type { JSONContent } from '@tiptap/core';
+import { chartSearchText, readChartSpec } from '@workspace/lib/charts';
+import { truncateToBytes } from '@workspace/lib/validation';
+import type { ElementKindRegistry, VectorElement } from '@workspace/lib/vector';
+import type { Book } from '@workspace/sheet/engine';
+import type * as Y from 'yjs';
+import type { readStoredEquation } from '../document/equation';
+import type { ExtractTextJob, TransformWarning } from '../document/transform/protocol';
+import { CONTENT_INDEX_MAX_BYTES } from './limits';
+
+// Body text for one collab document, capped at about 100 KB. Sheets index what their cells show and their charts'
+// text, as the read computes them in the time it has.
+export async function extractCollabText(
+    documentType: ExtractTextJob['documentType'],
+    doc: Y.Doc,
+): Promise<{ text: string; warnings: TransformWarning[] }> {
+    switch (documentType) {
+        case 'eigendoc': {
+            const [{ readEigendocFromDoc }, { readStoredEquation }, { attributeSearchText }] = await Promise.all([
+                import('../document/doc'),
+                import('../document/equation'),
+                import('@workspace/lib/docs/eigendoc'),
+            ]);
+            const text = collectProseMirrorText(
+                readEigendocFromDoc(doc),
+                attributeSearchText,
+                readStoredEquation,
+                CONTENT_INDEX_MAX_BYTES,
+            );
+            return { text, warnings: [] };
+        }
+        case 'eigensheets': {
+            const [{ readBook, UNSETTLED_BOOK }, { engineBook }] = await Promise.all([
+                import('../document/sheets'),
+                import('@workspace/sheet/engine'),
+            ]);
+            const workbook = readBook(doc);
+            // A workbook no book loads from indexes as nothing.
+            if (typeof workbook === 'string') return { text: '', warnings: [] };
+            const text = collectSheetsText(engineBook(workbook), CONTENT_INDEX_MAX_BYTES);
+            return { text, warnings: workbook.engine.settled() ? [] : [UNSETTLED_BOOK] };
+        }
+        case 'eigenslides':
+        case 'eigenvector': {
+            const { ELEMENT_KINDS, readVectorFromDoc, sceneReadingOrder } = await import('@workspace/lib/vector');
+            const ordered = sceneReadingOrder(readVectorFromDoc(doc));
+            return { text: collectCanvasText(ordered, ELEMENT_KINDS, CONTENT_INDEX_MAX_BYTES), warnings: [] };
+        }
+    }
+}
+
+// The cap is a UTF-8 byte budget, and a leaf is arbitrarily large: whatever the
+// collectors keep is cloned to the main thread and inserted into FTS, so each leaf is
+// cut to the budget that is left (the ' ' join separators included) instead of being
+// appended whole and measured afterwards.
+type CappedText = { parts: string[]; bytes: number };
+
+function appendCapped(out: CappedText, text: string, cap: number): boolean {
+    const separator = out.parts.length > 0 ? 1 : 0;
+    const remaining = cap - out.bytes - separator;
+    if (remaining <= 0) return false;
+    const fitting = truncateToBytes(text, remaining);
+    out.parts.push(fitting);
+    out.bytes += separator + Buffer.byteLength(fitting);
+    return out.bytes < cap;
+}
+
+// `attributeText` and `readEquation` ride in from the caller's dynamic import, which keeps the doc schema out of the
+// other extracts.
+function collectProseMirrorText(
+    node: JSONContent,
+    attributeText: (n: JSONContent) => string[],
+    readEquation: typeof readStoredEquation,
+    cap: number,
+): string {
+    const out: CappedText = { parts: [], bytes: 0 };
+    const walk = (n: JSONContent): boolean => {
+        if (typeof n.text === 'string' && !appendCapped(out, n.text, cap)) return false;
+        for (const text of attributeText(n)) if (!appendCapped(out, text, cap)) return false;
+        const equation = n.type === 'equation' && readEquation(n.attrs ?? {}).text;
+        if (equation && !appendCapped(out, equation, cap)) return false;
+        if (Array.isArray(n.content)) {
+            for (const child of n.content) {
+                if (!walk(child)) return false;
+            }
+        }
+        return true;
+    };
+    walk(node);
+    return out.parts.join(' ');
+}
+
+// The rows a sheet's cells are read in at a time, so a capped extract stops early.
+const SHEET_ROW_BLOCK = 1024;
+
+// A sheet's cells in reading order, then its charts' titles and series names.
+function collectSheetsText(book: Book, cap: number): string {
+    const out: CappedText = { parts: [], bytes: 0 };
+    for (const sheet of book.sheets()) {
+        const { lastRow, lastColumn } = sheet.extent();
+        for (let top = 0; top <= lastRow; top += SHEET_ROW_BLOCK) {
+            const block = [...sheet.values([top, 0, top + SHEET_ROW_BLOCK - 1, lastColumn])];
+            block.sort((a, b) => a.r - b.r || a.c - b.c);
+            for (const { r, c } of block) {
+                if (sheet.value(r, c) === null) continue;
+                if (!appendCapped(out, sheet.text(r, c), cap)) return out.parts.join(' ');
+            }
+        }
+        for (const chart of sheet.records('chart').values()) {
+            const text = chartSearchText(readChartSpec(chart).spec);
+            if (text !== '' && !appendCapped(out, text, cap)) return out.parts.join(' ');
+        }
+    }
+    return out.parts.join(' ');
+}
+
+// A deck and a drawing are the same document, so one collector serves both: every kind's own
+// searchText, over the elements the caller already put in sceneReadingOrder. `kinds` and that order
+// ride in from the caller's dynamic import, which keeps the vector engine out of an eigendoc extract.
+function collectCanvasText(elements: VectorElement[], kinds: ElementKindRegistry, cap: number): string {
+    const out: CappedText = { parts: [], bytes: 0 };
+    for (const element of elements) {
+        const text = kinds[element.type].searchText(element);
+        if (text === '') continue;
+        if (!appendCapped(out, text, cap)) return out.parts.join('\n');
+    }
+    return out.parts.join('\n');
+}

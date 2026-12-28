@@ -1,0 +1,40 @@
+// The entry point of the public demo. A visitor opens one URL and is signed in as a demo persona, with no account to
+// make, and lands in the app. It only works on a demo server, and it limits how often one network can enter.
+
+import { Elysia } from 'elysia';
+import { clientIpKey } from '../lib/auth/access';
+import { auth } from '../lib/auth/auth';
+import { getDemoPersonaPool } from '../lib/auth/demo-persona-pool';
+import { isDemo } from '../lib/config/env';
+import { getServerConfig } from '../lib/config/server-config';
+import { ApiError } from '../lib/core/errors';
+import { WindowLimiter } from '../lib/core/window-limiter';
+
+// Anyone can enter and each entry writes a session, so the API's own limit is too loose here: 10 a minute per client
+// IP.
+const entryLimiter = new WindowLimiter(60 * 1000, 10);
+
+// The /p/ prefix is the public API, so this route takes no session. Every server registers it, and
+// it answers 404 unless the server is a demo.
+export const demoRouter = new Elysia({ name: 'demo' }).get('/p/demo/enter', async ({ set, request, server }) => {
+    if (!isDemo()) throw new ApiError(404, 'Not found');
+
+    if (!entryLimiter.take(clientIpKey(request, server))) {
+        throw new ApiError(429, 'Too many requests from this network — try again later');
+    }
+
+    const orgId = getServerConfig()?.orgId;
+    if (!orgId) throw new ApiError(503, 'Demo not available');
+
+    const pool = getDemoPersonaPool(orgId);
+    if (pool.length === 0) throw new ApiError(503, 'Demo not available');
+
+    const persona = pool[Math.floor(Math.random() * pool.length)];
+    const response = await auth.api.signInWithoutPassword({ body: { userId: persona.id }, asResponse: true });
+
+    // getSetCookie keeps each Set-Cookie header apart, where get() would join them with commas.
+    const cookies = response.headers.getSetCookie();
+    if (cookies.length > 0) set.headers['set-cookie'] = cookies;
+    set.status = 302;
+    set.headers.location = '/space';
+});

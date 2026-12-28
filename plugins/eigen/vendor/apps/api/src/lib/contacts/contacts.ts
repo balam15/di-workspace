@@ -1,0 +1,616 @@
+// Contacts is one home's address book: the cards in its SQLite database, their labels and avatar images.
+// It seeds the default labels and a "me" card for the owner, whose name and photo flow back to their profile.
+// Callers such as the contacts routes and the CardDAV server all use it, so an edit from the web app or from
+// a phone goes through the same write lock, quota check and events. It is a part of the Home and closes with it.
+
+import { EIGEN_ACCENT_COLORS_SHUFFLED } from '@workspace/lib/constants';
+import type { BulkResult } from '@workspace/lib/types/bulk';
+import type { Address, Contact, CreateContactInput } from '@workspace/lib/types/contact';
+import { contactFullName } from '@workspace/lib/types/contact';
+import type { Label } from '@workspace/lib/types/label';
+import { SSEventType } from '@workspace/lib/types/sse';
+import type { ImportCountsResult } from '@workspace/lib/types/transfer';
+import { cleanAddress } from '@workspace/lib/validation';
+import { eq, inArray, sql } from 'drizzle-orm';
+import type { BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
+import { Semaphore } from '../../utils/semaphore';
+import { enforceHomeDataQuota } from '../config/enforcement';
+import { PATHS } from '../config/paths';
+import { getServerSettings } from '../config/server-settings';
+import type { ManagedDatabase, PutResourceResult, ResourceBody, ResourcePreconditions } from '../core';
+import { ApiError, computeResourceEtag, inChunks, LocalFilesystem, newSyncGen, payloadTooLarge } from '../core';
+import type { Home } from '../home';
+import { atHome } from '../home';
+import type { User } from '../user';
+import { getOrgOwner } from '../user';
+import { writeUserProfile } from '../user/profile';
+import { createVCard, mergeVCard, normalizeBirthday, parseVCard } from '../vcard';
+import type { CardEdits } from '../vcard/types';
+import type { StagedAvatarPair } from './avatars';
+import * as avatars from './avatars';
+import type { CardProjection, CardRowInput, PurgedCard, Tx } from './card-store';
+import {
+    avatarNameOf,
+    CARD_MAX_BYTES,
+    CARDS_PER_CHUNK,
+    CONTACT_ROW,
+    cardBytes,
+    indexCard,
+    normalizeLabelName,
+    PURGED_CARD,
+} from './card-store';
+import type { CardBook, CardRow, DeleteCardResult, PutCardOptions } from './dav-store';
+import * as davStore from './dav-store';
+import { CONTACTS_DB_CONFIG } from './db-config';
+import * as labels from './labels';
+import { dbRowToContact, toData } from './mappers';
+import * as schema from './schema';
+import { buildContactEvent, buildContactsChangedEvent, buildLabelEvent } from './sse-events';
+import * as transfer from './transfer';
+
+const DEFAULT_LABELS = [
+    { name: 'Family', color: EIGEN_ACCENT_COLORS_SHUFFLED[0].value },
+    { name: 'Friends', color: EIGEN_ACCENT_COLORS_SHUFFLED[1].value },
+    { name: 'Work', color: EIGEN_ACCENT_COLORS_SHUFFLED[2].value },
+    { name: 'Important', color: EIGEN_ACCENT_COLORS_SHUFFLED[3].value },
+] as const;
+
+const SELF_DELETE = "You can't delete your own card";
+const DELETE_FAILED = "This contact couldn't be deleted";
+
+function isBlankAddress(a: Address): boolean {
+    return ![a.street, a.city, a.state, a.zipCode, a.country].some((part) => part?.trim());
+}
+
+function cardOfUser(user: User): CreateContactInput {
+    const [firstName, ...rest] = user.name.split(' ');
+    return { eigenId: user.id, firstName, lastName: rest.join(' '), email: [user.email], phone: [] };
+}
+
+// A bare-date birthday keeps createVCard and toData in agreement, and the form's blank rows would reach DAV clients as
+// empty EMAIL:/TEL:/ADR: lines.
+function normalizeContactInput(contact: CreateContactInput): void {
+    contact.birthday = normalizeBirthday(contact.birthday ?? '');
+    contact.email = contact.email.filter((e) => e.trim() !== '');
+    contact.phone = contact.phone.filter((p) => p.trim() !== '');
+    contact.address = (contact.address ?? []).filter((a) => !isBlankAddress(a));
+}
+
+export class Contacts {
+    private managedDb!: ManagedDatabase<typeof schema>;
+    public db!: BunSQLiteDatabase<typeof schema>;
+    public home: Home;
+    public storage: LocalFilesystem;
+
+    // A transaction alone can't serialize a write that awaits between its check and its commit, such as the
+    // quota check, so a racing If-Match PUT loses inside this lock.
+    public writeLock = new Semaphore(1);
+
+    // Running totals, since a SUM per metered write makes an N-card device sync O(N²). A delta is applied only after its
+    // transaction, or a rollback would leave it applied.
+    public cardsBytes = 0;
+    public avatarsBytes = 0;
+
+    private meteredIngest = false;
+
+    // Aborted by destruct, so an avatar sweep queued or running then stops before it reads the closed database.
+    private readonly teardown = new AbortController();
+
+    public constructor(home: Home) {
+        this.home = home;
+        this.storage = new LocalFilesystem(`${home.homeDir}/${PATHS.CONTACTS.ROOT}`);
+    }
+
+    public async init(): Promise<void> {
+        this.managedDb = await this.home.getLocalDatabase(CONTACTS_DB_CONFIG, PATHS.CONTACTS.DB);
+        this.db = this.managedDb.db;
+
+        this.db.insert(schema.book).values({ id: 1, syncGen: newSyncGen() }).onConflictDoNothing().run();
+
+        // Seeded once here, then moved by delta at each commit and purge.
+        this.cardsBytes = this.db
+            .select({ total: sql<number>`COALESCE(SUM(${cardBytes}), 0)` })
+            .from(schema.contacts)
+            .all()[0].total;
+        this.avatarsBytes = await this.storage.dirSize(PATHS.CONTACTS.AVATARS);
+
+        // Each seed is guarded independently, so a crash between them doesn't skip a later one forever.
+        const existingLabels = this.db.select().from(schema.labels).all();
+        if (existingLabels.length === 0) {
+            for (const label of DEFAULT_LABELS) {
+                this.db
+                    .insert(schema.labels)
+                    .values({
+                        id: crypto.randomUUID(),
+                        name: label.name,
+                        nameKey: normalizeLabelName(label.name),
+                        color: label.color,
+                    })
+                    .run();
+            }
+        }
+
+        if (!this.selfRow()) {
+            await this.addYourself();
+        }
+
+        const settings = getServerSettings();
+        const bookRow = this.db.select().from(schema.book).where(eq(schema.book.id, 1)).get();
+        if (settings.onboarding.autoAddOwnerContact && bookRow && !bookRow.ownerSeeded) {
+            const owner = await getOrgOwner();
+            if (owner) {
+                if (owner.id !== this.home.user.id && !this.hasContactWithEmail(owner.email)) {
+                    await this.addContact(cardOfUser(owner));
+                }
+                // Latched only once a real owner exists, so a deliberate delete stays deleted while a later-configured
+                // owner still seeds once.
+                this.db.update(schema.book).set({ ownerSeeded: 1 }).where(eq(schema.book.id, 1)).run();
+            }
+        }
+
+        // Metering starts only here: the quota lookup opens the Home, which during init would await this very init.
+        this.meteredIngest = atHome(this.home.user.id);
+
+        this.sweepAvatars();
+    }
+
+    public async size(): Promise<number> {
+        return this.cardsBytes + this.avatarsBytes;
+    }
+
+    public async destruct(): Promise<void> {
+        this.teardown.abort();
+        if (this.managedDb) {
+            await this.managedDb.close();
+        }
+    }
+
+    // --- Seams for the contacts' own modules ---
+
+    // Init and every avatar upload start a sweep without waiting for it. A sweep that the close stopped is no
+    // failure, so it logs nothing.
+    public sweepAvatars(): void {
+        avatars.cleanupAvatarImages(this, this.teardown.signal).catch((e) => {
+            if (e !== this.teardown.signal.reason) console.warn(`contacts: avatar sweep failed: ${e}`);
+        });
+    }
+
+    public announce(type: Parameters<typeof buildContactEvent>[0], contactId: string): void {
+        this.home.broadcast(buildContactEvent(type, contactId));
+    }
+
+    // A bulk write sends this one event instead of one per card.
+    public announceChanged(): void {
+        this.home.broadcast(buildContactsChangedEvent());
+    }
+
+    public emitLabel(type: Parameters<typeof buildLabelEvent>[0], labelId: string): void {
+        this.home.broadcast(buildLabelEvent(type, labelId));
+    }
+
+    public bumpCtag(tx: Tx): number {
+        tx.update(schema.book)
+            .set({ ctag: sql`${schema.book.ctag} + 1` })
+            .where(eq(schema.book.id, 1))
+            .run();
+        return tx.select({ ctag: schema.book.ctag }).from(schema.book).where(eq(schema.book.id, 1)).all()[0].ctag;
+    }
+
+    // One transaction, so the ctag bump, the blob, the label junction and the tombstone clear settle together.
+    private commitCard(opts: { row: CardRowInput; categories: string[] }): void {
+        const { delta, createdLabelIds } = this.db.transaction((tx) => {
+            const previous = tx
+                .select({ size: cardBytes })
+                .from(schema.contacts)
+                .where(eq(schema.contacts.id, opts.row.id))
+                .get();
+            return {
+                delta: opts.row.vcard.byteLength - (previous?.size ?? 0),
+                createdLabelIds: indexCard(tx, opts.row, opts.categories, this.bumpCtag(tx)),
+            };
+        });
+        this.cardsBytes += delta;
+
+        for (const id of createdLabelIds) this.emitLabel(SSEventType.LABEL_CREATED, id);
+    }
+
+    // Both ceilings judge the bytes before `cache` derives the avatar, so a refusal leaves no row and no webp.
+    // `creditBytes` is the card this one replaces, or a shrinking rewrite would be refused on its own bytes.
+    public async writeCard(opts: {
+        row: CardProjection & Pick<CardRowInput, 'id' | 'uri' | 'eigenId'>;
+        categories: string[];
+        creditBytes: number;
+        cache: () => Promise<string>;
+    }): Promise<string> {
+        if (opts.row.vcard.byteLength > CARD_MAX_BYTES) throw payloadTooLarge();
+        await this.enforceQuota(opts.row.vcard.byteLength, opts.creditBytes);
+        const avatar = await opts.cache();
+        this.commitCard({ row: { ...opts.row, data: { ...opts.row.data, avatar } }, categories: opts.categories });
+        return avatar;
+    }
+
+    // `creditBytes` is what the write replaces, so a rewrite is charged only its growth.
+    public async enforceQuota(addBytes: number, creditBytes: number): Promise<void> {
+        if (this.meteredIngest) await enforceHomeDataQuota(this.home.user.id, addBytes, creditBytes);
+    }
+
+    // One transaction and one ctag for all the rows, so a sync sees them go together. The caller holds the write lock
+    // and announces once it lets go.
+    public async purgeCards(rows: readonly PurgedCard[]): Promise<void> {
+        const ids = rows.map((row) => row.id);
+        const removed = this.db.transaction((tx) => {
+            const [{ size }] = tx
+                .select({ size: sql<number>`COALESCE(SUM(${cardBytes}), 0)` })
+                .from(schema.contacts)
+                .where(inArray(schema.contacts.id, ids))
+                .all();
+            const ctag = this.bumpCtag(tx);
+            tx.delete(schema.contacts).where(inArray(schema.contacts.id, ids)).run();
+            tx.insert(schema.contactTombstones)
+                .values(rows.map((row) => ({ uri: row.uri, deletedAtCtag: ctag })))
+                .onConflictDoUpdate({ target: schema.contactTombstones.uri, set: { deletedAtCtag: ctag } })
+                .run();
+            return size;
+        });
+        this.cardsBytes -= removed;
+
+        await Promise.all(
+            rows.map(async (row) => {
+                if (!row.data?.avatar) return;
+                const avatarName = avatarNameOf(row.data.avatar);
+                const avatarPath = `${PATHS.CONTACTS.AVATARS}/${avatarName}`;
+                try {
+                    const avatarSize = await this.storage.size(avatarPath);
+                    if (avatarSize !== null) {
+                        await this.storage.unlink(avatarPath);
+                        this.avatarsBytes -= avatarSize;
+                    }
+                } catch (e) {
+                    console.error(`contacts: failed to delete derived avatar ${avatarName}:`, e);
+                }
+            }),
+        );
+    }
+
+    // --- Contacts ---
+
+    // At most one row may carry eigenId = user.id; the X-EIGEN-ID stays in the stored bytes regardless.
+    private resolveSelfLink(eigenId: string | undefined): string {
+        return eigenId === this.home.user.id && !this.selfRow() ? eigenId : '';
+    }
+
+    public async addContact(contact: CreateContactInput): Promise<string> {
+        return this.writeLock.run(async () => {
+            normalizeContactInput(contact);
+
+            const id = crypto.randomUUID();
+            const uri = `${id}.vcf`;
+            const categories = labels.labelNamesFor(this, contact.labels ?? []);
+            // Throws when a staged avatar was swept: a create with a vanished upload must fail, not drop the photo
+            // silently.
+            const staged = await avatars.resolveStagedAvatar(this, contact.avatar);
+
+            const bytes = new TextEncoder().encode(
+                createVCard(
+                    {
+                        firstName: contact.firstName.trim(),
+                        lastName: contact.lastName.trim(),
+                        email: contact.email,
+                        phone: contact.phone,
+                        company: contact.company,
+                        jobTitle: contact.jobTitle,
+                        address: contact.address,
+                        birthday: contact.birthday,
+                        notes: contact.notes,
+                        categories,
+                        eigenId: contact.eigenId || undefined,
+                        photo: staged?.embed,
+                    },
+                    id,
+                ),
+            );
+
+            await this.writeCard({
+                creditBytes: 0,
+                row: {
+                    id,
+                    uri,
+                    uid: id,
+                    vcard: Buffer.from(bytes),
+                    firstName: contact.firstName.trim(),
+                    lastName: contact.lastName.trim(),
+                    eigenId: this.resolveSelfLink(contact.eigenId),
+                    isGroup: false,
+                    data: toData(contact),
+                    etag: computeResourceEtag(bytes),
+                },
+                categories,
+                // The projection stores the promoted webp's hashed URL, or '' when there is no photo.
+                cache: async () => (staged ? avatars.promoteAvatarCache(this, id, staged) : ''),
+            });
+
+            this.announce(SSEventType.CONTACT_CREATED, id);
+            return id;
+        });
+    }
+
+    public async updateContact(id: string, contact: CreateContactInput, expectedEtag?: string): Promise<void> {
+        return this.writeLock.run(async () => {
+            // Runs before the self-card own-email prepend below, so that email can't be dropped as a blank.
+            normalizeContactInput(contact);
+
+            const row = this.db
+                .select({
+                    uri: schema.contacts.uri,
+                    uid: schema.contacts.uid,
+                    vcard: schema.contacts.vcard,
+                    eigenId: schema.contacts.eigenId,
+                    isGroup: schema.contacts.isGroup,
+                    data: schema.contacts.data,
+                    etag: schema.contacts.etag,
+                })
+                .from(schema.contacts)
+                .where(eq(schema.contacts.id, id))
+                .get();
+            if (!row) throw new ApiError(404, 'Contact not found');
+            if (expectedEtag !== undefined && expectedEtag !== row.etag) {
+                throw new ApiError(412, 'Contact was changed elsewhere');
+            }
+
+            // A self-card edit renames the user org-wide; its photo is read before the write swaps the staged URL, and
+            // the profile written after the commit.
+            const isSelf = row.eigenId === this.home.user.id;
+            const selfName = contactFullName(contact);
+            let selfAvatarBuffer: Buffer | null = null;
+            if (isSelf) {
+                if (contact.avatar) {
+                    const data = await this.downloadAvatar(avatarNameOf(contact.avatar));
+                    if (data) selfAvatarBuffer = Buffer.from(data);
+                }
+                if (!contact.email.map(cleanAddress).includes(cleanAddress(this.home.user.email))) {
+                    contact.email = [this.home.user.email, ...contact.email];
+                }
+            }
+
+            const card = parseVCard(new TextDecoder().decode(row.vcard));
+            const categories = labels.labelNamesFor(this, contact.labels ?? []);
+            // REST is a full replacement and the merge is value-keyed, so unchanged values keep their bytes; X-EIGEN-ID
+            // is not REST-owned.
+            const edits: CardEdits = {
+                firstName: contact.firstName.trim(),
+                lastName: contact.lastName.trim(),
+                email: contact.email,
+                phone: contact.phone,
+                address: contact.address ?? [],
+                company: contact.company ?? '',
+                jobTitle: contact.jobTitle ?? '',
+                birthday: contact.birthday ?? '',
+                notes: contact.notes ?? '',
+                categories,
+            };
+            // PHOTO is touched only when the avatar changed against the stored row: a silent strip would lose a photo
+            // the user meant to replace.
+            const avatarChanged = contact.avatar !== (row.data?.avatar ?? '');
+            let staged: StagedAvatarPair | null = null;
+            if (avatarChanged) {
+                if (contact.avatar) {
+                    staged = await avatars.resolveStagedAvatar(this, contact.avatar);
+                }
+                edits.photo = staged?.embed ?? null;
+            }
+
+            const bytes = new TextEncoder().encode(mergeVCard(card, edits));
+
+            await this.writeCard({
+                creditBytes: row.vcard.byteLength,
+                row: {
+                    id,
+                    uri: row.uri,
+                    uid: row.uid,
+                    vcard: Buffer.from(bytes),
+                    firstName: contact.firstName.trim(),
+                    lastName: contact.lastName.trim(),
+                    eigenId: row.eigenId,
+                    isGroup: row.isGroup,
+                    data: toData(contact),
+                    etag: computeResourceEtag(bytes),
+                },
+                categories,
+                // An unchanged photo keeps the stored URL; a changed one promotes the staged webp, or clears it.
+                cache: async () => {
+                    if (!avatarChanged) return contact.avatar ?? '';
+                    return staged ? avatars.promoteAvatarCache(this, id, staged) : '';
+                },
+            });
+
+            // Propagation is downstream of a settled mutation: reporting its failure hands back a stale etag, so the
+            // client's retry 412s on an edit that succeeded.
+            if (isSelf) {
+                try {
+                    await writeUserProfile(this.home.user.id, selfName, selfAvatarBuffer);
+                } catch (e) {
+                    console.error(`contacts: failed to propagate the profile of ${this.home.user.id}:`, e);
+                }
+            }
+            this.announce(SSEventType.CONTACT_UPDATED, id);
+        });
+    }
+
+    public async deleteContacts(ids: readonly string[]): Promise<BulkResult> {
+        const failed: BulkResult['failed'] = [];
+        let deleted = false;
+        await this.writeLock.run(async () => {
+            for await (const chunk of inChunks([...new Set(ids)], CARDS_PER_CHUNK)) {
+                const rows = this.db
+                    .select(PURGED_CARD)
+                    .from(schema.contacts)
+                    .where(inArray(schema.contacts.id, chunk))
+                    .all();
+                const doomed: PurgedCard[] = [];
+                for (const row of rows) {
+                    if (row.eigenId === this.home.user.id) failed.push({ id: row.id, message: SELF_DELETE });
+                    else doomed.push(row);
+                }
+                if (doomed.length === 0) continue;
+                try {
+                    await this.purgeCards(doomed);
+                    deleted = true;
+                } catch (e) {
+                    console.error('contacts: deleting a chunk of cards failed', e);
+                    failed.push(...doomed.map((row) => ({ id: row.id, message: DELETE_FAILED })));
+                }
+            }
+        });
+
+        if (deleted) this.announceChanged();
+        return { failed };
+    }
+
+    // --- Labels ---
+
+    public async getLabels(): Promise<Label[]> {
+        return labels.getLabels(this);
+    }
+
+    public async addLabel(label: Omit<Label, 'id'>): Promise<string> {
+        return labels.addLabel(this, label);
+    }
+
+    public async updateLabel(id: string, label: Omit<Label, 'id'>): Promise<Label> {
+        return labels.updateLabel(this, id, label);
+    }
+
+    public async deleteLabel(id: string): Promise<void> {
+        return labels.deleteLabel(this, id);
+    }
+
+    public async setContactLabel(ids: readonly string[], labelId: string, labeled: boolean): Promise<BulkResult> {
+        return labels.setContactLabel(this, ids, labelId, labeled);
+    }
+
+    public async getContactById(id: string): Promise<Contact | null> {
+        const row = this.db
+            .select({ ...CONTACT_ROW, isGroup: schema.contacts.isGroup })
+            .from(schema.contacts)
+            .where(eq(schema.contacts.id, id))
+            .get();
+        if (!row || row.isGroup) return null;
+        const labelIds = this.db
+            .select({ labelId: schema.contactsToLabels.labelId })
+            .from(schema.contactsToLabels)
+            .where(eq(schema.contactsToLabels.contactId, row.id))
+            .all()
+            .map((rel) => rel.labelId);
+        return dbRowToContact(row, labelIds);
+    }
+
+    public async getContacts(): Promise<Contact[]> {
+        // Groups are DAV-only aggregates; the app's contact list never shows them.
+        const rows = this.db.select(CONTACT_ROW).from(schema.contacts).where(eq(schema.contacts.isGroup, false)).all();
+
+        const labelsByContact = new Map<string, string[]>();
+        const relations = this.db
+            .select({ contactId: schema.contactsToLabels.contactId, labelId: schema.contactsToLabels.labelId })
+            .from(schema.contactsToLabels)
+            .all();
+        for (const rel of relations) {
+            const list = labelsByContact.get(rel.contactId);
+            if (list) list.push(rel.labelId);
+            else labelsByContact.set(rel.contactId, [rel.labelId]);
+        }
+
+        return rows.map((row) => dbRowToContact(row, labelsByContact.get(row.id) ?? []));
+    }
+
+    // --- Avatars ---
+
+    public async uploadAvatar(file: File): Promise<string> {
+        return avatars.uploadAvatar(this, file);
+    }
+
+    public async downloadAvatar(filename: string): Promise<ArrayBuffer | null> {
+        return avatars.downloadAvatar(this, filename);
+    }
+
+    private selfRow() {
+        return this.db
+            .select({ id: schema.contacts.id })
+            .from(schema.contacts)
+            .where(eq(schema.contacts.eigenId, this.home.user.id))
+            .get();
+    }
+
+    private hasContactWithEmail(email: string): boolean {
+        const target = cleanAddress(email);
+        return this.db
+            .select({ data: schema.contacts.data })
+            .from(schema.contacts)
+            .all()
+            .some((row) => row.data?.email.map(cleanAddress).includes(target));
+    }
+
+    private async addYourself(): Promise<string> {
+        return this.addContact(cardOfUser(this.home.user));
+    }
+
+    public async getMe(): Promise<Contact | null> {
+        return this.getContactById(this.selfRow()?.id ?? (await this.addYourself()));
+    }
+
+    // --- CardDAV store ---
+
+    public async getBook(): Promise<CardBook> {
+        return davStore.getBook(this);
+    }
+
+    public async listCards(): Promise<CardRow[]> {
+        return davStore.listCards(this);
+    }
+
+    public async getChangedCardsSince(sinceCtag: number): Promise<CardRow[]> {
+        return davStore.getChangedCardsSince(this, sinceCtag);
+    }
+
+    public async getDeletedCardsSince(sinceCtag: number): Promise<{ uri: string }[]> {
+        return davStore.getDeletedCardsSince(this, sinceCtag);
+    }
+
+    public async getCard(uri: string): Promise<ResourceBody | null> {
+        return davStore.getCard(this, uri);
+    }
+
+    public async getCards(ids: readonly string[]): Promise<Map<string, ResourceBody>> {
+        return davStore.getCards(this, ids);
+    }
+
+    public async getCardMeta(uri: string): Promise<CardRow | null> {
+        return davStore.getCardMeta(this, uri);
+    }
+
+    public async putCard(uri: string, body: string, options: PutCardOptions): Promise<PutResourceResult> {
+        const result = await davStore.putCard(this, uri, body, options);
+        // Told once the write lock is released, from the id the write read inside it: a re-read could lose a racing
+        // delete.
+        if (result.ok && !result.unchanged) {
+            this.announce(result.created ? SSEventType.CONTACT_CREATED : SSEventType.CONTACT_UPDATED, result.id);
+        }
+        return result;
+    }
+
+    public async deleteCard(uri: string, pre: Pick<ResourcePreconditions, 'ifMatch'>): Promise<DeleteCardResult> {
+        const result = await davStore.deleteCard(this, uri, pre);
+        // Told once the write lock is released, the way a PUT is.
+        if (result.ok) this.announce(SSEventType.CONTACT_DELETED, result.id);
+        return result;
+    }
+
+    // --- vCard transfer ---
+
+    public async exportCards(ids?: string[]): Promise<string> {
+        return transfer.exportCards(this, ids);
+    }
+
+    public async importCards(bytes: Uint8Array): Promise<ImportCountsResult> {
+        return transfer.importCards(this, bytes);
+    }
+}

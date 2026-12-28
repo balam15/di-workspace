@@ -1,0 +1,46 @@
+// The header above a list filtered by one label, such as Contacts' label view: the label's color and name, and a
+// pencil that opens LabelDialog to edit or delete it.
+
+import { useDeleteLabel, useUpdateLabel } from '@workspace/lib/contacts';
+import type { Label } from '@workspace/lib/types/label';
+import { Pencil } from 'lucide-react';
+import { useState } from 'react';
+import { TooltipButton } from '../layout/toolbar/tooltip-button';
+import { LabelDialog } from './label-dialog';
+
+type LabelFilterHeaderProps = {
+    labels: Label[];
+    labelId: string;
+};
+
+export function LabelFilterHeader({ labels, labelId }: LabelFilterHeaderProps) {
+    const [dialogOpen, setDialogOpen] = useState(false);
+    const { mutateAsync: updateLabel } = useUpdateLabel();
+    const { mutateAsync: deleteLabel } = useDeleteLabel();
+
+    const label = labels.find((l) => l.id === labelId);
+    if (!label) return null;
+
+    return (
+        <>
+            <div className="app-toolbar justify-between">
+                <h1 className="eigen-toolbar-title flex items-center gap-2">
+                    <span className="h-3 w-3 rounded-full" style={{ backgroundColor: label.color }} />
+                    {label.name}
+                </h1>
+                <TooltipButton icon={Pencil} tooltipText="Edit label" onClick={() => setDialogOpen(true)} />
+            </div>
+
+            <LabelDialog
+                open={dialogOpen}
+                onOpenChange={setDialogOpen}
+                selectedLabel={label}
+                onSubmit={(data) => updateLabel({ ...label, ...data })}
+                onDelete={async () => {
+                    await deleteLabel(label.id);
+                    setDialogOpen(false);
+                }}
+            />
+        </>
+    );
+}

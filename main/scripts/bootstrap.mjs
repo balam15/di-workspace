@@ -1,0 +1,141 @@
+// Runtime bootstrap for the STANDALONE image — plain Node + @prisma/client only
+// (no prisma CLI, no tsx). Creates the schema from prisma/init.sql if missing,
+// ensures the config singleton + admin account, and imports the bundled server
+// inventory on an empty DB. Non-destructive and idempotent.
+import { PrismaClient } from "@prisma/client";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { scryptSync, randomBytes } from "node:crypto";
+import { readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) throw new Error("DATABASE_URL is required");
+const adapter = new PrismaPg({ connectionString, max: 2, connectionTimeoutMillis: 5000 }, { schema: "public" });
+const prisma = new PrismaClient({ adapter });
+const ROOT = process.cwd();
+
+function hashPassword(pw) {
+  const salt = randomBytes(16);
+  const hash = scryptSync(pw, salt, 64);
+  return `scrypt$${salt.toString("hex")}$${hash.toString("hex")}`;
+}
+
+const DEFAULT_CONFIG = {
+  days: 30, early: 90,
+  ldap: { enabled: false, url: "ldaps://ldap.example.internal:636", baseDN: "", bindDN: "", bindPassword: "", userFilter: "(sAMAccountName={username})", groupDN: "", tls: true, defaultRole: "Viewer" },
+  smtp: { enabled: false, host: "smtp.example.internal", port: 587, security: "STARTTLS", sender: "", username: "", password: "", recipients: "" },
+  s3: { enabled: false, endpoint: "", region: "ap-southeast-3", bucket: "", prefix: "di-inventory", kms: "", accessKey: "", secretKey: "", versioning: true },
+};
+
+async function ensureSchema(tx) {
+  const tables = ["users", "config", "servers", "licenses", "ssl_certs", "proxies", "diagrams", "tools"];
+  const rows = await tx.$queryRawUnsafe("SELECT tablename FROM pg_tables WHERE schemaname = 'public'");
+  const present = tables.filter(t => rows.some(r => r.tablename === t));
+  if (present.length === tables.length) { console.log("▶ Schema already present."); return; }
+  if (present.length) throw new Error("Partial schema; restore/migrate explicitly before startup");
+  const sqlPath = join(ROOT, "prisma", "init.sql");
+  if (!existsSync(sqlPath)) { throw new Error("prisma/init.sql missing — cannot create schema"); }
+  const raw = readFileSync(sqlPath, "utf8");
+  const clean = raw.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+  const stmts = clean.split(";").map((s) => s.trim()).filter(Boolean);
+  for (const st of stmts) await tx.$executeRawUnsafe(st);
+  console.log(`▶ Schema created (${stmts.length} statements).`);
+}
+
+async function ensureAdmin(tx) {
+  const cfg = await tx.config.findUnique({ where: { id: "singleton" } });
+  if (!cfg) await tx.config.create({ data: { id: "singleton", data: DEFAULT_CONFIG } });
+  if ((await tx.user.count()) > 0) { console.log("▶ Admin: account(s) already present."); return; }
+  const username = process.env.ADMIN_USERNAME || "admin";
+  const password = process.env.ADMIN_PASSWORD || "";
+  if (password.length < 14) throw new Error("ADMIN_PASSWORD must contain at least 14 characters for initial bootstrap");
+  const name = process.env.ADMIN_NAME || "Administrator";
+  await tx.user.create({
+    data: { id: "admin", username, name, email: process.env.ADMIN_EMAIL || "", role: "Admin", status: "Active", source: "local", passwordHash: hashPassword(password) },
+  });
+  console.log(`▶ Admin: created "${username}".`);
+}
+
+async function importServers(tx) {
+  const file = join(ROOT, "prisma", "master-servers.json");
+  if (process.env.IMPORT_MASTER !== "true") return;
+  if (!existsSync(file)) { console.log("▶ Import: no master-servers.json, skipping."); return; }
+  if ((await tx.server.count()) > 0) { console.log("▶ Import: servers already present, skipping."); return; }
+  const rows = JSON.parse(readFileSync(file, "utf8"));
+  const SOURCE = "Excel import (Master Inventory)";
+  let n = 0;
+  for (const r of rows) {
+    await tx.server.create({
+      data: {
+        id: r.id, app: r.app ?? null, host: r.host ?? null, env: r.env ?? null,
+        platform: r.platform ?? null, status: r.status ?? null,
+        project: r.project ?? "Unassigned", source: SOURCE, data: r,
+      },
+    });
+    n++;
+  }
+  console.log(`▶ Import: added ${n} servers.`);
+}
+
+async function main() {
+  if ((process.env.APP_SECRET || "").length < 32) throw new Error("APP_SECRET must contain at least 32 characters");
+  // wait for DB
+  for (let i = 1; i <= 30; i++) {
+    try { await prisma.$queryRawUnsafe("SELECT 1"); break; }
+    catch { if (i === 30) throw new Error("Database not reachable"); await new Promise((r) => setTimeout(r, 2000)); }
+  }
+  await prisma.$transaction(async tx => {
+    await tx.$queryRawUnsafe("SELECT 1 FROM pg_advisory_xact_lock(13002612)");
+    await tx.$executeRawUnsafe('SET LOCAL search_path TO public');
+    await ensureSchema(tx);
+    // Additive workspace schema; existing inventory models and data stay untouched.
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_projects (
+      name text PRIMARY KEY, owner text NOT NULL DEFAULT '', description text NOT NULL DEFAULT '',
+      status text NOT NULL DEFAULT 'Not assessed', progress integer CHECK(progress BETWEEN 0 AND 100),
+      target text NOT NULL DEFAULT '', members text[] NOT NULL DEFAULT '{}')`);
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_files (
+      id text PRIMARY KEY, project text NOT NULL REFERENCES public.workspace_projects(name),
+      parent text NOT NULL DEFAULT '', name text NOT NULL, kind text NOT NULL CHECK(kind IN ('folder','file')),
+      size integer NOT NULL DEFAULT 0, version integer NOT NULL DEFAULT 0, owner text NOT NULL,
+      "updatedAt" timestamptz NOT NULL DEFAULT now(), UNIQUE(project,parent,name))`);
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_versions (
+      id text NOT NULL REFERENCES public.workspace_files(id), version integer NOT NULL, size integer NOT NULL,
+      object_key text NOT NULL UNIQUE, bucket text NOT NULL, endpoint text NOT NULL, owner text NOT NULL,
+      "createdAt" timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(id,version))`);
+
+    await ensureAdmin(tx);
+    await importServers(tx);
+    // Populate project directory from existing promoted inventory/diagram names, no overwrites.
+    await tx.$executeRawUnsafe(`INSERT INTO public.workspace_projects(name)
+      SELECT DISTINCT btrim(project) FROM (
+        SELECT project FROM public.servers UNION ALL SELECT project FROM public.licenses
+        UNION ALL SELECT project FROM public.ssl_certs UNION ALL SELECT project FROM public.proxies
+        UNION ALL SELECT project FROM public.diagrams
+      ) AS inventory_projects WHERE project IS NOT NULL AND btrim(project) NOT IN ('','Unassigned')
+      ON CONFLICT(name) DO NOTHING`);
+    await tx.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS workspace_projects_name_normalized_uq ON public.workspace_projects(lower(btrim(name)))`);
+    // Keep promoted columns and JSON inventory project values aligned with the master.
+    for (const table of ["servers", "licenses", "ssl_certs", "proxies"]) {
+      await tx.$executeRawUnsafe(`UPDATE public.${table} r SET project=p.name,
+        data=jsonb_set(r.data,'{project}',to_jsonb(p.name),true)
+        FROM public.workspace_projects p WHERE lower(btrim(r.project))=lower(btrim(p.name))
+        AND jsonb_typeof(r.data)='object' AND (r.project IS DISTINCT FROM p.name OR r.data->>'project' IS DISTINCT FROM p.name)`);
+    }
+    await tx.$executeRawUnsafe(`UPDATE public.diagrams d SET project=p.name,"updatedAt"=now()
+      FROM public.workspace_projects p WHERE lower(btrim(d.project))=lower(btrim(p.name)) AND d.project IS DISTINCT FROM p.name`);
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_trusted_ca (fingerprint text PRIMARY KEY, name text NOT NULL, subject text NOT NULL, issuer text NOT NULL, expires text NOT NULL, pem text NOT NULL, actor text NOT NULL, created_at timestamptz NOT NULL DEFAULT now())`);
+    // One-time scope migration: promote only the two CAs explicitly requested by the administrator.
+    // NULL marks pre-migration rows; future explicit scope changes survive restarts.
+    await tx.$executeRawUnsafe(`ALTER TABLE public.workspace_trusted_ca ADD COLUMN IF NOT EXISTS scope text CHECK (scope IN ('ldap','s3','smtp','all'))`);
+    await tx.$executeRawUnsafe(`UPDATE public.workspace_trusted_ca SET scope=CASE WHEN lower(btrim(name)) IN ('cersubca.crt','dnroot-ca.crt') THEN 'all' ELSE 'ldap' END WHERE scope IS NULL`);
+    await tx.$executeRawUnsafe(`ALTER TABLE public.workspace_trusted_ca ALTER COLUMN scope SET DEFAULT 'ldap', ALTER COLUMN scope SET NOT NULL`);
+    await tx.$executeRawUnsafe(`INSERT INTO public.workspace_files(id,project,parent,name,kind,owner)
+      SELECT 'system-' || md5(p.name || ':' || f.name), p.name, '', f.name, 'folder', 'system'
+      FROM public.workspace_projects p CROSS JOIN (VALUES ('Knowledge Base'),('Procurement')) AS f(name)
+      ON CONFLICT(project,parent,name) DO NOTHING`);
+  }, { timeout: 120000, maxWait: 30000 });
+}
+
+main()
+  .catch((e) => { console.error("bootstrap failed:", e.message); process.exitCode = 1; })
+  .finally(() => prisma.$disconnect());

@@ -1,0 +1,12 @@
+*.env
+!*.env.example
+*.dump
+*.dump.sha256
+*.bak
+*.tar.gz
+node_modules/
+.next/
+
+# Host-local credentials only
+credentials.sh
+**/credentials.sh

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="DI Workspace">
+  <title>DI Workspace</title>
+  <rect width="64" height="64" rx="14" fill="#20262D"/>
+  <path d="M11 17h10l7 21 7-15h8l-13 27h-8z" fill="#FFCC00"/>
+  <path d="M35 23h8l4 12 5-18h10L51 50h-8z" fill="#FFE16A" transform="translate(-3 0)"/>
+</svg>

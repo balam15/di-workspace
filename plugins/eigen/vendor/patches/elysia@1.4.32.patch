@@ -1,0 +1,21 @@
+diff --git a/dist/ws/index.mjs b/dist/ws/index.mjs
+index 62b3fac27265b87f5e4eecd85dbb46e91f93fa09..a4e247cdea3e2e289cf50f725f256696ed88c91e 100644
+--- a/dist/ws/index.mjs
++++ b/dist/ws/index.mjs
+@@ -167,15 +167,7 @@ class ElysiaWS {
+ const createWSMessageParser = (parse) => {
+   const parsers = typeof parse == "function" ? [parse] : parse;
+   return async function(ws, message) {
+-    if (typeof message == "string") {
+-      const start = message?.charCodeAt(0);
+-      if (start === 34 || start === 47 || start === 91 || start === 123)
+-        try {
+-          message = JSON.parse(message);
+-        } catch {
+-        }
+-      else isNumericString(message) ? message = +message : message === "true" ? message = !0 : message === "false" ? message = !1 : message === "null" && (message = null);
+-    }
++    // Patched (Eigen, patches/): a text frame reaches the route as the string it is, never JSON-parsed or coerced.
+     if (parsers)
+       for (let i = 0; i < parsers.length; i++) {
+         let temp = parsers[i](ws, message);

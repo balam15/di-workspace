@@ -1,0 +1,23 @@
+{
+  "name": "formula-benchmark",
+  "version": "0.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "rows": "bun rows.ts",
+    "run": "bun run.ts",
+    "quick": "bun run.ts --quick",
+    "readme": "bun readme.ts",
+    "typecheck": "bun check --no-script"
+  },
+  "dependencies": {
+    "@ironcalc/wasm": "0.9.1",
+    "@univerjs/core": "1.4.0",
+    "@univerjs/engine-formula": "1.4.0",
+    "@univerjs/sheets": "1.4.0",
+    "@univerjs/sheets-formula": "1.4.0",
+    "hyperformula": "3.5.0",
+    "playwright-core": "1.65.2",
+    "rxjs": "7.8.2"
+  }
+}

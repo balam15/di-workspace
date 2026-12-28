@@ -1,0 +1,16 @@
+{
+  "name": "@apps/vector",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "bunx --bun vite",
+    "build": "bunx --bun vite build",
+    "test": "bun test --isolate",
+    "typecheck": "bun check --no-script"
+  },
+  "dependencies": {
+    "@workspace/lib": "workspace:*",
+    "@workspace/ui": "workspace:*"
+  }
+}

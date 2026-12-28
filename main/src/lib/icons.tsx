@@ -2,6 +2,8 @@ import React from "react";
 
 // SVG path data ported verbatim (including the v1.2 diagram/users overrides).
 export const paths: Record<string, string> = {
+  incidents: '<path d="M3 4h18v16H3z M7 8h10 M7 12h10 M7 16h5"/>',
+  wiki: '<path d="M12 5v15 M3 4h5l4 2 4-2h5v15h-5l-4 2-4-2H3z"/>',
   projects: '<path d="M3 5h7l2 3h9v13H3z M3 10h18"/>',
   documents: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6 M9 12h6 M9 16h6"/>',
   actions: '<path d="M18 8a6 6 0 0 0-12 0c0 8-3 8-3 10h18c0-2-3-2-3-10 M10 21h4"/>',

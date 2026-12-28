@@ -103,6 +103,35 @@ async function main() {
       object_key text NOT NULL UNIQUE, bucket text NOT NULL, endpoint text NOT NULL, owner text NOT NULL,
       "createdAt" timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(id,version))`);
 
+    // Shared incident register and tutorial wiki. No existing inventory table changed.
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_knowledge (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, kind text NOT NULL CHECK(kind IN ('incident','wiki')),
+      title text NOT NULL, category text NOT NULL, state text NOT NULL, project text NOT NULL DEFAULT '',
+      payload jsonb NOT NULL DEFAULT '{}', revision integer NOT NULL DEFAULT 1 CHECK(revision>0),
+      created_by text NOT NULL, updated_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`);
+    await tx.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS workspace_knowledge_kind_updated_idx ON public.workspace_knowledge(kind,updated_at DESC)`);
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_knowledge_history (
+      entry_id bigint NOT NULL REFERENCES public.workspace_knowledge(id), revision integer NOT NULL, actor text NOT NULL,
+      changed_at timestamptz NOT NULL DEFAULT now(), snapshot jsonb NOT NULL, PRIMARY KEY(entry_id,revision))`);
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_knowledge_images (
+      entry_id bigint NOT NULL REFERENCES public.workspace_knowledge(id), image_id uuid NOT NULL,
+      data bytea NOT NULL CHECK(octet_length(data)<=2097152), width integer NOT NULL CHECK(width BETWEEN 1 AND 2400),
+      height integer NOT NULL CHECK(height BETWEEN 1 AND 2400), created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(entry_id,image_id))`);
+    // Additive migration: existing images and article snapshots remain readable.
+    await tx.$executeRawUnsafe(`ALTER TABLE public.workspace_knowledge_images ALTER COLUMN data DROP NOT NULL`);
+    await tx.$executeRawUnsafe(`ALTER TABLE public.workspace_knowledge_images ADD COLUMN IF NOT EXISTS object_key text, ADD COLUMN IF NOT EXISTS bucket text, ADD COLUMN IF NOT EXISTS endpoint text, ADD COLUMN IF NOT EXISTS sha256 text, ADD COLUMN IF NOT EXISTS size integer`);
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_knowledge_uploads (
+      token uuid PRIMARY KEY, image_id uuid NOT NULL, username text NOT NULL, kind text NOT NULL,
+      project text NOT NULL, target_id text NOT NULL, object_key text NOT NULL UNIQUE, bucket text NOT NULL,
+      endpoint text NOT NULL, sha256 text NOT NULL, size integer NOT NULL, width integer NOT NULL, height integer NOT NULL,
+      expires_at timestamptz NOT NULL DEFAULT now()+interval '24 hours')`);
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_knowledge_content (
+      entry_id bigint NOT NULL REFERENCES public.workspace_knowledge(id), revision integer NOT NULL,
+      object_key text NOT NULL UNIQUE,bucket text NOT NULL,endpoint text NOT NULL,sha256 text NOT NULL,size integer NOT NULL,
+      image_ids text[] NOT NULL DEFAULT '{}',PRIMARY KEY(entry_id,revision))`);
+    await tx.$executeRawUnsafe(`ALTER TABLE public.workspace_knowledge_content ADD COLUMN IF NOT EXISTS image_ids text[] NOT NULL DEFAULT '{}'`);
+    await tx.$executeRawUnsafe(`ALTER TABLE public.workspace_knowledge ADD COLUMN IF NOT EXISTS search_vector tsvector`);
+    await tx.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS workspace_knowledge_search_idx ON public.workspace_knowledge USING gin(search_vector)`);
     await ensureAdmin(tx);
     await importServers(tx);
     // Populate project directory from existing promoted inventory/diagram names, no overwrites.

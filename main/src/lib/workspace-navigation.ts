@@ -3,7 +3,7 @@ export const PAGE_SLUGS: Record<string, string> = {
   dashboard: "dashboard", actions: "action-center", projects: "projects",
   server: "server-inventory", license: "license", ssl: "ssl", diagram: "inventory-diagram",
   proxy: "proxy-mbb", documents: "document-center", tools: "tools-portal", report: "report",
-  users: "user-management", settings: "settings",
+  users: "user-management", settings: "settings", incidents: "incident-center", wiki: "wiki",
 };
 export const WORKSPACE_TABS = ["Overview", "Inventory", "License", "SSL", "Proxy MBB", "Diagrams", "Documents", "Knowledge Base", "Procurement", "Progress"] as const;
 const SETTINGS_TABS = ["reminder", "ldap", "certificates", "smtp", "s3", "data"] as const;

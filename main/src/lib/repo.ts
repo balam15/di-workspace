@@ -1,4 +1,5 @@
-import { canonicalProject } from "@/lib/project-directory";
+import { allocateContainerNetworks } from "@/lib/container-network";
+import { canonicalProject, ProjectError } from "@/lib/project-directory";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 
@@ -46,6 +47,15 @@ export async function create(kind: Kind, rec: Rec): Promise<Rec> {
   const id = rec.id && String(rec.id).length ? String(rec.id) : `${prefix}-${crypto.randomUUID()}`;
   const data = { ...rec, id, project: await canonicalProject(rec.project) } as Rec;
   if (kind === "ssl") for (const f of ["file_cert", "file_key", "file_csr", "certificateInfo"]) delete data[f];
+  if (kind === "servers") return prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('di-inventory-network-allocation',0))`;
+    const rows = await tx.server.findMany({select:{data:true}});
+    delete data.networkAuto;
+    let record: Rec;
+    try {record=allocateContainerNetworks(data,rows.map(r=>r.data as Rec)) as Rec;} catch(e){throw new ProjectError((e as Error).message);}
+    await tx.server.create({data:{id,...promoted("servers",record),data:record as Prisma.InputJsonValue}});
+    return record;
+  });
   await delegate(kind).create({ data: { id, ...promoted(kind, data), data: data as Prisma.InputJsonValue } });
   return data;
 }
@@ -67,6 +77,18 @@ export async function update(kind: Kind, id: string, rec: Rec): Promise<Rec> {
     if (!rows.length) throw new Error("SSL record not found");
     return rows[0].data;
   }
+  if (kind === "servers") return prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('di-inventory-network-allocation',0))`;
+    const current=await tx.server.findUnique({where:{id},select:{data:true}});
+    if(!current)throw new ProjectError("Server record no longer exists.");
+    const previous=current.data as Rec, fillMissing=data.networkAuto==="yes" || previous.platform!==data.platform;
+    delete data.networkAuto;
+    const rows=await tx.server.findMany({select:{data:true}});
+    let record:Rec;
+    try {record=allocateContainerNetworks(data,rows.map(r=>r.data as Rec),previous,fillMissing) as Rec;} catch(e){throw new ProjectError((e as Error).message);}
+    await tx.server.update({where:{id},data:{...promoted("servers",record),data:record as Prisma.InputJsonValue}});
+    return record;
+  });
   await delegate(kind).update({ where: { id }, data: { ...promoted(kind, data), data: data as Prisma.InputJsonValue } });
   return data;
 }

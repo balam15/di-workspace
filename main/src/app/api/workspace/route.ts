@@ -65,17 +65,20 @@ export async function POST(req:Request){
   const action=String(form.get("action")||"");const project=String(form.get("project")||"");
   if(!validProject(project))return fail("Invalid project name");
   if(action==="profile"){
-   if(g.user.role!=="Admin")return fail("Only administrators can configure project membership",403);
+   const editorCreate=g.user.role!=="Admin";
+   if(editorCreate && String(form.get("createOnly"))!=="yes")return fail("Only administrators can change existing project settings or membership",403);
    const status=String(form.get("status")||"Not assessed"), progressText=String(form.get("progress")||"");const progress=progressText===""?null:Number(progressText);
    if(!(PROJECT_STATES as readonly string[]).includes(status)|| (progress!==null&&(!Number.isInteger(progress)||progress<0||progress>100)))return fail("Invalid status or progress");
-   const members=[...new Set(String(form.get("members")||"").split(/[,\n]/).map(s=>s.trim()).filter(Boolean))];if(members.length>100||members.some(m=>m.length>160))return fail("Invalid membership");
-   const owner=String(form.get("owner")||"").slice(0,160),description=String(form.get("description")||"").slice(0,4000),target=String(form.get("target")||"").slice(0,10);
+   const members=editorCreate?[g.user.username]:[...new Set(String(form.get("members")||"").split(/[,\n]/).map(s=>s.trim()).filter(Boolean))];if(members.length>100||members.some(m=>m.length>160))return fail("Invalid membership");
+   const owner=(editorCreate?g.user.username:String(form.get("owner")||"")).slice(0,160),description=String(form.get("description")||"").slice(0,4000),target=String(form.get("target")||"").slice(0,10);
    await prisma.$transaction(async tx=>{
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${"di-workspace:"+project},0))`;
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('di-workspace-project-directory',0))`;
     const duplicate=(await tx.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects WHERE lower(btrim(name))=lower(${project}) AND name<>${project}`)[0];
     if(duplicate)throw new RequestError(`Project already exists: ${duplicate.name}`,409);
-    await tx.$executeRaw`INSERT INTO public.workspace_projects(name,owner,description,status,progress,target,members) VALUES(${project},${owner},${description},${status},${progress},${target},ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(members)}::jsonb))) ON CONFLICT(name) DO UPDATE SET owner=EXCLUDED.owner,description=EXCLUDED.description,status=EXCLUDED.status,progress=EXCLUDED.progress,target=EXCLUDED.target,members=EXCLUDED.members`;
+    if(editorCreate && (await tx.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects WHERE lower(btrim(name))=lower(${project})`).length)throw new RequestError("Project already exists. Only Admin may change its settings.",409);
+    const written=await tx.$executeRaw`INSERT INTO public.workspace_projects(name,owner,description,status,progress,target,members) VALUES(${project},${owner},${description},${status},${progress},${target},ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(members)}::jsonb))) ON CONFLICT(name) DO UPDATE SET owner=EXCLUDED.owner,description=EXCLUDED.description,status=EXCLUDED.status,progress=EXCLUDED.progress,target=EXCLUDED.target,members=EXCLUDED.members WHERE ${!editorCreate}`;
+    if(written!==1)throw new RequestError("Project already exists. Only Admin may change its settings.",409);
     for(const folder of SYSTEM_FOLDERS)await tx.$executeRaw`INSERT INTO public.workspace_files(id,project,parent,name,kind,owner) VALUES(${randomUUID()},${project},'',${folder},'folder','system') ON CONFLICT(project,parent,name) DO NOTHING`;
    });
    return NextResponse.json({ok:true});

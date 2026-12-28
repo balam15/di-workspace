@@ -8,8 +8,8 @@ export function MonitoringLogo({ id, portal = [] }: { id: string; portal?: ToolR
   const tool = MONITORING_TOOLS.find(t => t.id === id);
   if (!tool) return null;
   const logo = portal.find(t => t.name.toLowerCase().includes(tool.name.toLowerCase()) && /^data:image\/(?:png|jpeg|gif|webp|svg\+xml);base64,/i.test(t.logo))?.logo;
-  const src = id === "manageengine" && logo ? logo : Object.hasOwn(assets, id) ? appPath(`/icons/technology/${id}.svg`) : logo;
-  return <span className="monitor-logo" title={tool.name} aria-label={tool.name}>{src ? <img src={src} alt={tool.name} width={id === "manageengine" ? 84 : 18} height={18} /> : <span className="monitor-initial">{id === "manageengine" ? tool.name : tool.short}</span>}</span>;
+  const src = id === "manageengine" ? appPath("/icons/manageengine.webp") : Object.hasOwn(assets, id) ? appPath(`/icons/technology/${id}.svg`) : logo;
+  return <span className="monitor-logo" title={tool.name} aria-label={tool.name}>{src ? <img src={src} alt={tool.name} width={18} height={18} /> : <span className="monitor-initial">{tool.short}</span>}</span>;
 }
 export function MonitoringCell({ row, portal }: { row: Rec; portal?: ToolRec[] }) {
   const ids = monitoringTools(row);

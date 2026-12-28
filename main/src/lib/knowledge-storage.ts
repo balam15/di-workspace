@@ -1,0 +1,11 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { loadConfig } from '@/lib/config';
+import { s3Get, s3Put } from '@/lib/s3';
+export const MAX_CONTENT_BYTES=1024*1024;
+export type ObjectRef={object_key:string;bucket:string;endpoint:string;sha256:string;size:number};
+export class KnowledgeStorageError extends Error { constructor(message:string,public status=503){super(message);} }
+async function config(){const {s3}=await loadConfig();if(!s3.enabled||!s3.endpoint||!s3.bucket||!s3.accessKey||!s3.secretKey)throw new KnowledgeStorageError('Configure private S3 in Settings before saving knowledge.',409);return s3;}
+const hash=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex');
+export async function putKnowledge(kind:'image'|'content',data:Buffer):Promise<ObjectRef>{const cfg=await config();const prefix=cfg.prefix.replace(/^\/+|\/+$/g,'');const key=[prefix,'knowledge',kind==='image'?'images':'content',randomUUID()+(kind==='image'?'.png':'.json')].filter(Boolean).join('/');const result=await s3Put(cfg,key,data,kind==='image'?'image/png':'application/json');if(!result.ok)throw new KnowledgeStorageError('Knowledge S3 upload failed. Check S3 connection and write permission.');const ref={object_key:key,bucket:cfg.bucket,endpoint:cfg.endpoint,sha256:hash(data),size:data.length};await getKnowledge(ref,data.length);return ref;}
+export async function getKnowledge(ref:ObjectRef,max:number):Promise<Uint8Array>{const cfg=await config();if(cfg.bucket!==ref.bucket||cfg.endpoint!==ref.endpoint)throw new KnowledgeStorageError('Knowledge storage configuration differs from original upload.',409);if(!Number.isSafeInteger(ref.size)||ref.size<1||ref.size>max)throw new KnowledgeStorageError('Invalid stored knowledge size.',409);let bytes:Uint8Array;try{bytes=await s3Get(cfg,ref.object_key,max);}catch{throw new KnowledgeStorageError('Knowledge object unavailable. Check S3 connection and read permission.');}if(bytes.length!==ref.size||hash(bytes)!==ref.sha256)throw new KnowledgeStorageError('Knowledge object integrity check failed.',409);return bytes;}
+export function metadataPayload(payload:Record<string,string>){return Object.fromEntries(['tags','priority','externalRef','resolver','affected','summary'].filter(k=>Object.hasOwn(payload,k)).map(k=>[k,payload[k]]));}

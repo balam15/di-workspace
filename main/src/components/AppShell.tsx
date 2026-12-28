@@ -44,6 +44,9 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [userSort, setUserSort] = useState({ key: "username", asc: true });
   const [expanded, setExpanded] = useState("");
+  const [formEnv, setFormEnv] = useState(""); // live environment in the open server form
+  const [formPlatform, setFormPlatform] = useState(""); // live platform in the open server form
+  const [platformOther, setPlatformOther] = useState(false); // platform is a free-typed "Other" value
   const [alertFilter, setAlertFilter] = useState("All");
   const [alertLimit, setAlertLimit] = useState(4);
   const [selectedDiagram, setSelectedDiagram] = useState("");
@@ -99,8 +102,20 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
 
   useEffect(() => { reload().catch((e) => { console.error(e); setToastMsg("Failed to load data from server."); }); }, [reload]);
 
+  // Runtime-platform choices: standard set + whatever already appears in the data.
+  const platformChoices = useMemo(() => [...new Set(["Podman", "Docker", "Docker Swarm", "Openshift", "Kubernetes", "VM / Bare metal", ...data.server.map((s) => String(s.platform ?? "").trim()).filter(Boolean)])], [data.server]);
+
   // Non-admins cannot see Settings / User Management.
   useEffect(() => { if (!isAdmin && (page === "settings" || page === "users")) setPage("dashboard"); }, [isAdmin, page]);
+  // Seed the env + platform controls (and thus the cluster pickers) from whichever server form just opened.
+  const seedServerForm = useCallback((rec: Rec | undefined, newEnv: string) => {
+    const p = String(rec?.platform ?? "");
+    setFormPlatform(p); setPlatformOther(p !== "" && !platformChoices.includes(p));
+    setFormEnv(String(rec?.env ?? newEnv ?? ""));
+  }, [platformChoices]);
+  useEffect(() => {
+    if (modal?.kind === "server") seedServerForm(modal.id ? data.server.find((r) => r.id === modal.id) : undefined, env);
+  }, [modal, data.server, env, seedServerForm]);
 
   // Back/forward restores URL state, not transient form or free-text search state.
   useEffect(() => {
@@ -288,8 +303,105 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   function sortedRows(k: Kind, rows: Rec[]) {
     return sortKey ? rows.slice().sort((a,b) => compareValues(sortValue(k,a,sortKey), sortValue(k,b,sortKey), ascending)) : rows.slice();
   }
+  // ---- Docker network auto-fill (server form) ------------------------------
+  // env → first octet: DC/DR* = 1, DEV/UAT = 3. Bridge (docker0) = {fo}.0.N.1/24
+  // with N = highest existing + 1 (flat). Platform decides which fields fill:
+  //   Podman           → bridge only
+  //   Docker           → bridge + gwbridge (= same N)
+  //   Docker Swarm     → bridge + gwbridge + swarm + ingress (/16 block)
+  const envFirstOctet = (envVal: string): string => {
+    const e = (envVal || "").trim().toUpperCase();
+    if (e.startsWith("DEV") || e.startsWith("UAT")) return "3"; // DEV, UAT
+    if (e.startsWith("DC") || e.startsWith("DR")) return "1"; // DC, DR, DRC
+    return "";
+  };
+  const platformKind = (p: string): "swarm" | "podman" | "docker" | "openshift" | "other" => {
+    const x = (p || "").toLowerCase();
+    if (x.includes("swarm")) return "swarm";
+    if (x.includes("openshift") || x.includes("ocp")) return "openshift";
+    if (x.includes("podman")) return "podman";
+    if (x.includes("docker")) return "docker";
+    return "other";
+  };
+  const nextBridgeN = (fo: string): number => {
+    const re = new RegExp("^" + fo + "\\.0\\.(\\d+)\\.");
+    let max = 0;
+    for (const s of data.server) { const m = String(s.docker0 ?? "").match(re); if (m) max = Math.max(max, +m[1]); }
+    return max + 1;
+  };
+  // Next free /16 block base (multiple of 16) above everything already used.
+  const nextSwarmBase = (fo: string): number => {
+    const re = new RegExp("^" + fo + "\\.(\\d+)\\.");
+    let max = 0;
+    for (const s of data.server) for (const f of ["docker_gwbridge", "docker_swarm", "docker_ingress"]) {
+      const m = String(s[f] ?? "").match(re); if (m) max = Math.max(max, +m[1]);
+    }
+    return Math.max(16, Math.ceil((max + 1) / 16) * 16);
+  };
+  const isAutoBridge = (v: string) => /^(1|3)\.0\.\d+\.1\/24$/.test(v.trim());
+  const isAuto16 = (v: string) => /^(1|3)\.\d+\.0\.0\/16$/.test(v.trim());
+  // Fill the docker fields from the form's current env + platform. Only touches
+  // a field that is empty or still holds a previous auto-suggestion.
+  const autofillDocker = (form: HTMLFormElement | null, platformOverride?: string, envOverride?: string) => {
+    if (!form) return;
+    const el = (n: string) => form.elements.namedItem(n) as HTMLInputElement | null;
+    const fo = envFirstOctet(envOverride ?? (el("env")?.value || ""));
+    const kind = platformKind(platformOverride ?? (el("platform")?.value || ""));
+    const d0 = el("docker0"), gw = el("docker_gwbridge"), sw = el("docker_swarm"), ing = el("docker_ingress");
+    const settable = (inp: HTMLInputElement | null, test: (v: string) => boolean) => inp && (!inp.value.trim() || test(inp.value));
+    // only container platforms (podman/docker/swarm) with a known env prefix
+    if (!fo || kind === "other") {
+      if (d0 && isAutoBridge(d0.value)) d0.value = "";
+      for (const inp of [gw, sw, ing]) if (inp && isAuto16(inp.value)) inp.value = "";
+      return;
+    }
+    // bridge — podman / docker / swarm
+    let N = nextBridgeN(fo);
+    if (settable(d0, isAutoBridge)) { d0!.value = N <= 254 ? `${fo}.0.${N}.1/24` : ""; }
+    else { const m = String(d0?.value || "").match(new RegExp("^" + fo + "\\.0\\.(\\d+)\\.")); if (m) N = +m[1]; }
+    // gateway bridge — for Docker AND Docker Swarm (Podman doesn't use it)
+    if (kind === "docker" || kind === "swarm") {
+      if (settable(gw, isAuto16)) gw!.value = `${fo}.${N}.0.0/16`;
+    } else if (gw && isAuto16(gw.value)) gw.value = "";
+    // swarm + ingress overlay networks — Docker Swarm only
+    if (kind === "swarm") {
+      const base = nextSwarmBase(fo);
+      if (settable(sw, isAuto16)) sw!.value = `${fo}.${base}.0.0/16`;
+      if (settable(ing, isAuto16)) ing!.value = `${fo}.${base + 1}.0.0/16`;
+    } else {
+      for (const inp of [sw, ing]) if (inp && isAuto16(inp.value)) inp.value = "";
+    }
+  };
+
+  // Distinct swarm clusters already in the data = unique (swarm, ingress) pairs.
+  const swarmClusters = useMemo(() => {
+    const acc: Record<string, { sw: string; ing: string; n: number }> = {};
+    for (const s of data.server) {
+      const sw = String(s.docker_swarm ?? "").trim();
+      if (!sw) continue;
+      const ing = String(s.docker_ingress ?? "").trim();
+      const key = sw + "|" + ing;
+      (acc[key] ||= { sw, ing, n: 0 }).n++;
+    }
+    return Object.values(acc).sort((a, b) => a.sw.localeCompare(b.sw, undefined, { numeric: true }));
+  }, [data.server]);
+
+  // Distinct OpenShift clusters = unique docker0 bridges among OpenShift nodes
+  // (every node in one OCP cluster shares the same bridge).
+  const openshiftClusters = useMemo(() => {
+    const acc: Record<string, { bridge: string; env: string; n: number }> = {};
+    for (const s of data.server) {
+      if (platformKind(String(s.platform ?? "")) !== "openshift") continue;
+      const bridge = String(s.docker0 ?? "").trim();
+      if (!bridge) continue;
+      (acc[bridge] ||= { bridge, env: norm(s.env), n: 0 }).n++;
+    }
+    return Object.values(acc).sort((a, b) => a.bridge.localeCompare(b.bridge, undefined, { numeric: true }));
+  }, [data.server]);
+
   function fieldInputs(k: Kind, r: Rec) {
-    return (fieldsets[k] as FieldDef[]).map(([key, label, type]) => {
+    const envChoices = [...new Set(["DC", "DRC", "DR", "DEV", "UAT", ...data.server.map((s) => norm(s.env)).filter(Boolean)])];
+    return (fieldsets[k] as FieldDef[]).flatMap(([key, label, type]) => {
       const cur = r[key] != null ? String(r[key]) : "";
       if(k==="ssl" && ["cn","expiry","type"].includes(key) && r.certificateInfo) return <label className="field" key={key}>{label}<input name={key} type={type==="date"?"date":"text"} value={cur} readOnly/><span className="sub">Detected from uploaded certificate</span></label>;
       if(key==="project")return <label className="field" key={key}>Project<ProjectSelect names={projectNames} value={cur||projectFilter}/></label>;
@@ -300,10 +412,37 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
           {m?.name&&<span className="sub">{m.name} {m.status==="Uploaded to S3"&&(key!=="key"||isAdmin)&&<a href={appPath(`/api/s3/download?id=${encodeURIComponent(String(r.id))}&scope=${key}`)} download>Download</a>}</span>}
           {key==="key"&&<span className="sub">Admin only · AES-256-GCM application encryption</span>}{!s3Ready&&<span className="sub">Configure S3 first</span>}</div>;
       }
-      return (
+      const field = (
         <label className={`field ${type === "long" ? "wide" : ""}`} key={key}>
-          {key === "os" || key === "platform" || key === "appPlatform" ? <span className="technology-field-heading">{label} <TechnologyLogo value={cur} kind={key === "os" ? "os" : "platform"} size={18} /></span> : label}
-          {Array.isArray(type) ? (
+          {key === "os" || key === "appPlatform"
+            ? <span className="technology-field-heading">{label} <TechnologyLogo value={cur} kind={key === "os" ? "os" : "platform"} size={18} /></span>
+            : key === "platform"
+            ? <span className="technology-field-heading">{label} <TechnologyLogo value={formPlatform} kind="platform" size={18} /></span>
+            : label}
+          {k === "server" && key === "env" ? (
+            <select name="env" value={formEnv} onChange={(e) => { const v = e.currentTarget.value; setFormEnv(v); autofillDocker(e.currentTarget.form, formPlatform, v); }}>
+              <option value="">— Select environment —</option>
+              {[...new Set([...envChoices, ...(cur ? [cur] : [])])].map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+          ) : k === "server" && key === "platform" ? (
+            <>
+              <select value={platformOther ? "__other__" : formPlatform} onChange={(e) => {
+                const v = e.currentTarget.value;
+                const form = e.currentTarget.form;
+                if (v === "__other__") { setPlatformOther(true); setFormPlatform(""); autofillDocker(form, "", formEnv); }
+                else { setPlatformOther(false); setFormPlatform(v); autofillDocker(form, v, formEnv); }
+              }}>
+                <option value="">— Select platform —</option>
+                {platformChoices.map((x) => <option key={x} value={x}>{x}</option>)}
+                <option value="__other__">Other (type manually)…</option>
+              </select>
+              {platformOther && (
+                <input type="text" placeholder="Type platform…" value={formPlatform} autoFocus style={{ marginTop: 6 }}
+                  onChange={(e) => { setFormPlatform(e.currentTarget.value); autofillDocker(e.currentTarget.form, e.currentTarget.value, formEnv); }} />
+              )}
+              <input type="hidden" name="platform" value={formPlatform} />
+            </>
+          ) : Array.isArray(type) ? (
             <select name={key} defaultValue={cur}>
               {[...new Set([...type, ...(cur ? [cur] : [])])].map((x) => <option key={x} value={x}>{x}</option>)}
             </select>
@@ -315,6 +454,60 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
           )}
         </label>
       );
+      // Before the Docker-bridge field, offer an OpenShift cluster picker — every
+      // node in one OCP cluster shares the same bridge, so reuse it when existing.
+      if (k === "server" && key === "docker0" && openshiftClusters.length && platformKind(formPlatform) === "openshift") {
+        const picker = (
+          <label className="field" key="__ocpcluster">
+            OpenShift cluster (reuse existing)
+            <select defaultValue="" onChange={(e) => {
+              const form = e.currentTarget.form;
+              const v = e.currentTarget.value;
+              if (v && form) {
+                const d0Inp = form.elements.namedItem("docker0") as HTMLInputElement | null;
+                if (d0Inp) d0Inp.value = v;
+              }
+              e.currentTarget.selectedIndex = 0;
+            }}>
+              <option value="">+ New cluster (auto)</option>
+              {openshiftClusters.map((c) => (
+                <option key={c.bridge} value={c.bridge}>{c.env ? `${c.env} · ` : ""}{c.bridge} · {c.n} node</option>
+              ))}
+            </select>
+          </label>
+        );
+        return [picker, field];
+      }
+      // Before the Docker-swarm field, offer a reuse picker for existing clusters
+      // — only when the chosen platform is Docker Swarm.
+      if (k === "server" && key === "docker_swarm" && swarmClusters.length && platformKind(formPlatform) === "swarm") {
+        const picker = (
+          <label className="field" key="__swarmcluster">
+            Swarm cluster (reuse existing)
+            <select defaultValue="" onChange={(e) => {
+              const form = e.currentTarget.form;
+              const v = e.currentTarget.value;
+              if (v && form) {
+                const [sw, ing] = v.split("|");
+                const swInp = form.elements.namedItem("docker_swarm") as HTMLInputElement | null;
+                const ingInp = form.elements.namedItem("docker_ingress") as HTMLInputElement | null;
+                if (swInp) swInp.value = sw;
+                if (ingInp) ingInp.value = ing || "";
+              }
+              e.currentTarget.selectedIndex = 0;
+            }}>
+              <option value="">+ New cluster (auto)</option>
+              {swarmClusters.map((c) => (
+                <option key={c.sw + "|" + c.ing} value={c.sw + "|" + c.ing}>
+                  {c.sw}{c.ing ? ` + ${c.ing}` : ""} · {c.n} server
+                </option>
+              ))}
+            </select>
+          </label>
+        );
+        return [picker, field];
+      }
+      return [field];
     });
   }
 

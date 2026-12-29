@@ -66,7 +66,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   const [actionBusy,setActionBusy]=useState(false);
   const detailTool=page==="tools"?tools.find(t=>t.id===route.detailId):undefined;
   const detailUser=page==="users"?users.find(u=>u.id===route.detailId):undefined;
-  const actionDetail:{title:string;rows:[string,string][]}|null=detailTool?{title:detailTool.name,rows:[['Category',detailTool.category],['URL',detailTool.url]]}:detailUser?{title:detailUser.username,rows:[['Name',detailUser.name],['Role',detailUser.role],['Status',detailUser.status],['Source',detailUser.source||'local']]}:null;
+  const actionDetail:{title:string;rows:[string,string][]}|null=detailTool?{title:detailTool.name,rows:[['Tag',detailTool.category],['URL',detailTool.url]]}:detailUser?{title:detailUser.username,rows:[['Name',detailUser.name],['Role',detailUser.role],['Status',detailUser.status],['Source',detailUser.source||'local']]}:null;
   const picked=(key:string)=>selection[key]||[];
   function togglePick(key:string,id:string,checked:boolean){setSelection(old=>({...old,[key]:checked?[...new Set([...(old[key]||[]),id])]: (old[key]||[]).filter(x=>x!==id)}));}
   function clearPick(key:string){setSelection(old=>({...old,[key]:[]}));}
@@ -672,7 +672,9 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     const l = filtered("license",false), ssl = filtered("ssl",false);
     const expiry = risk("license").length + risk("ssl").length;
     const scope = [env || "All environments", projectFilter || "All projects", appFilter || "All applications", platformFilter || "All platforms", osFilter && `OS: ${osFilter}`, monitorFilter && `Monitoring: ${monitorFilter}`, query && `Search: ${query}`].filter(Boolean).join(" · ");
-    const dataset = sortedRows(reportType,filtered(reportType));
+    // Detail register defaults to grouping by project (A–Z) so same-project rows
+    // sit together; an explicit column sort from the table headers still wins.
+    const dataset = sortKey ? sortedRows(reportType,filtered(reportType)) : filtered(reportType).slice().sort((a,b)=>compareValues(projectName(a),projectName(b),true));
     const sheet = (number:string,title:string,description:string,body:React.ReactNode) => <section className={"report-sheet sheet-"+number} key={number}><div className="report-sheet-heading"><span>DI WORKSPACE · DIGITAL INFRASTRUCTURE</span><h2>{number} / {title}</h2><p>{description}</p><small>{scope} · {new Date().toLocaleDateString("en-GB")}</small></div>{body}<div className="report-sheet-footer">Internal use only · {title} · Recorded inventory, not live validation</div></section>;
     return <div className={"report-page report-book" + (reportPrint ? " print-" + reportPrint : "")}>
       <Head title="Report" description={descr.report}/>
@@ -698,13 +700,6 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   function ToolsView() {
     const q = query.trim().toLowerCase();
     const shown = tools.filter((t) => !q || `${t.name} ${t.category} ${t.url}`.toLowerCase().includes(q));
-    // group by category (blank category -> "Tools")
-    const groups = new Map<string, ToolRec[]>();
-    shown.forEach((t) => {
-      const key = t.category.trim() || "Tools";
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key)!.push(t);
-    });
     const open = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
     const chosen=shown.filter(t=>picked("tools").includes(t.id)),one=chosen.length===1?chosen[0]:undefined;
     // Clean, read-only list by default. Editors toggle "Manage" to reveal
@@ -735,26 +730,25 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
         ) : shown.length === 0 ? (
           <div className="empty">No tools match “{query}”.</div>
         ) : (
-          [...groups.entries()].map(([cat, list]) => (
-            <section className="panel toolsection" key={cat}>
-              <div className="panelhead"><h2>{cat}</h2><span className="count">{list.length} tool{list.length > 1 ? "s" : ""}</span></div>
-              <ul className={"toollist" + (manage ? " managing" : "")}>
-                {list.map((t) => (
-                  <li className="toolrow" key={t.id}>
-                    {manage && <SelectionBox label={`Select ${t.name}`} checked={picked("tools").includes(t.id)} onChange={v=>setSelection(old=>({...old,tools:v?[t.id]:[]}))}/>}
-                    <span className="toolrow-logo">
-                      {/manage\s*engine/i.test(t.name) ? <img src={appPath("/icons/manageengine.webp")} alt="ManageEngine"/> : t.logo
-                        // eslint-disable-next-line @next/next/no-img-element
-                        ? <img src={t.logo} alt={t.name} />
-                        : <span className="toolinitial">{t.name.slice(0, 2).toUpperCase()}</span>}
-                    </span>
-                    <a className="toolrow-name" href={t.url} target="_blank" rel="noopener noreferrer" title={t.url}>{t.name}</a>
-                    <a className="toolrow-url" href={t.url} target="_blank" rel="noopener noreferrer">{t.url}</a>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ))
+          <section className="panel toolsection">
+            <div className="panelhead"><h2>All tools</h2><span className="count">{shown.length} tool{shown.length > 1 ? "s" : ""}</span></div>
+            <ul className={"toollist" + (manage ? " managing" : "")}>
+              {shown.map((t) => (
+                <li className="toolrow" key={t.id}>
+                  {manage && <SelectionBox label={`Select ${t.name}`} checked={picked("tools").includes(t.id)} onChange={v=>setSelection(old=>({...old,tools:v?[t.id]:[]}))}/>}
+                  <span className="toolrow-logo">
+                    {/manage\s*engine/i.test(t.name) ? <img src={appPath("/icons/manageengine.webp")} alt="ManageEngine"/> : t.logo
+                      // eslint-disable-next-line @next/next/no-img-element
+                      ? <img src={t.logo} alt={t.name} />
+                      : <span className="toolinitial">{t.name.slice(0, 2).toUpperCase()}</span>}
+                  </span>
+                  <a className="toolrow-name" href={t.url} target="_blank" rel="noopener noreferrer" title={t.url}>{t.name}</a>
+                  <a className="toolrow-url" href={t.url} target="_blank" rel="noopener noreferrer">{t.url}</a>
+                  {t.category.trim() && <span className="pill blue toolrow-tag">{t.category.trim()}</span>}
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
       </>
     );
@@ -1129,7 +1123,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
               <div className="fields">
                 <label className="field wide">Tool name<input name="name" required defaultValue={t?.name || ""} placeholder="e.g. Jenkins Dev" /></label>
                 <label className="field wide">Link (URL)<input name="url" required defaultValue={t?.url || ""} placeholder="https://jenkins.dev.corp.local" /></label>
-                <label className="field wide">Category <span className="sub">(optional — groups the cards)</span><input name="category" defaultValue={t?.category || ""} placeholder="e.g. Jenkins, OCP CaaS" /></label>
+                <label className="field wide">Tag <span className="sub">(optional — shown as a tag on the right of the list)</span><input name="category" defaultValue={t?.category || ""} placeholder="e.g. Jenkins, OCP CaaS" /></label>
               </div>
               <div className="drawerfoot">
                 <button type="button" onClick={() => { setToolModal(null); setToolLogo(""); }}>Cancel</button>

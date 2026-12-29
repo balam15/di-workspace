@@ -76,6 +76,7 @@
 .toolrow-name:hover{text-decoration:underline}
 .toolrow-url{color:#265e98;font-size:12.5px;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
 .toolrow-url:hover{text-decoration:underline}
+.toolrow-tag{flex:none;margin-left:auto}
 .di-tool-manage-toggle{padding:6px 12px;border:1px solid var(--line);border-radius:7px;background:#fff;font-weight:600;font-size:13px;cursor:pointer}
 .di-tool-manage-toggle:hover{border-color:#e4bc21;background:#fffdf1}
 .di-tool-manage-toggle.active{background:#fff1b4;border-color:#d2ac0c}

@@ -64,6 +64,21 @@
 .toolinitial{font-weight:800;color:#9d7400;font-size:18px;letter-spacing:.5px}
 .toolname{font-weight:650;font-size:13px;text-align:center;line-height:1.3;color:var(--ink);word-break:break-word}
 .toolcard.managing .toollaunch{border-style:dashed;border-color:#e4bc21}
+/* Tools Portal list view (name + URL), with an optional Manage mode. */
+.toollist{list-style:none;margin:0;padding:4px}
+.toolrow{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:10px 12px}
+.toolrow+.toolrow{border-top:1px solid var(--line)}
+.toolrow:hover{background:#fffdf1}
+.toolrow-logo{width:34px;height:34px;flex:none;border-radius:8px;display:grid;place-items:center;overflow:hidden;background:#f5f6f8;border:1px solid var(--line)}
+.toolrow-logo img{width:100%;height:100%;object-fit:contain;padding:4px}
+.toolrow-logo .toolinitial{font-size:13px}
+.toolrow-name{font-weight:650;font-size:14px;color:var(--ink);text-decoration:none;flex:none;min-width:120px}
+.toolrow-name:hover{text-decoration:underline}
+.toolrow-url{color:#265e98;font-size:12.5px;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+.toolrow-url:hover{text-decoration:underline}
+.di-tool-manage-toggle{padding:6px 12px;border:1px solid var(--line);border-radius:7px;background:#fff;font-weight:600;font-size:13px;cursor:pointer}
+.di-tool-manage-toggle:hover{border-color:#e4bc21;background:#fffdf1}
+.di-tool-manage-toggle.active{background:#fff1b4;border-color:#d2ac0c}
 .toolmanage{display:flex;gap:6px;justify-content:center}
 .toolmanage .danger{color:var(--red);border-color:#f0c9c4}
 .toolmanage .danger:hover{background:#fdebea}
@@ -131,6 +146,12 @@
 @media(max-width:700px){.workspace-form-row,.workspace-kpis{grid-template-columns:1fr 1fr}.sidebar-collapsed .navgroup-title{display:flex}.report-sheet{padding:10px}}
 @media print{.report-sheet{display:block;border:0;border-radius:0;margin:0;padding:0;break-before:page;page-break-before:always}.report-sheet:first-of-type{break-before:auto;page-break-before:auto}.report-sheet-heading{break-after:avoid}.report-sheet-footer{break-inside:avoid}.report-book .report-screen-only{display:none!important}.report-book .report-print-only{display:block!important}.report-page .technology-summary-three{align-items:stretch!important}.report-page .technology-summary-three>.technology-panel{height:auto;min-height:0;overflow:visible}.report-page .technology-panel>.technology-breakdown{overflow:visible}.report-book .alertpanel,.report-book .report-section{break-inside:auto}.report-book .alertpanel .tablewrap{overflow:visible!important}.report-book .report-bars .barrow{grid-template-columns:minmax(100px,160px) minmax(30px,1fr) 32px}.report-sheet-heading h2{font-size:18px}.report-sheet .report-narrative{padding:6px 9px;font-size:10px}.report-book .report-footer{display:none}.report-sheet .report-distributions{break-inside:avoid}.report-sheet .report-bars .barrow span{white-space:normal}}
 .report-book .barrow>span{overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}.report-book .report-priority{display:block}.report-book .report-sheet .panel{min-width:0}
+/* Split printing: Summary = sheets 01–05, Detail = sheet 06. Each follows the selected scope. */
+@media print{
+  .report-book.print-summary .report-sheet.sheet-06{display:none!important}
+  .report-book.print-detail .report-sheet:not(.sheet-06){display:none!important}
+  .report-book.print-detail .report-sheet.sheet-06{break-before:auto!important;page-break-before:auto!important}
+}
 
 /* RC2: shared inventory fields and file controls */
 .file-button{display:inline-flex;align-items:center;justify-content:center;position:relative;cursor:pointer;background:#ffcc00;color:#20262d;font-weight:600;border-radius:6px;padding:8px 12px;border:1px solid #e0b400;max-width:100%;overflow:hidden}.file-button input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}.file-button:focus-within{outline:2px solid #af8500;outline-offset:2px}.file-button.disabled{opacity:.45;cursor:not-allowed}.ssl-file-picker{display:flex;flex-direction:column;gap:5px;min-width:0}.ssl-file-picker .sub{overflow-wrap:anywhere}.ca-subject{white-space:normal;overflow-wrap:anywhere;max-width:440px}.workspace-inline input[hidden],.panelhead input[hidden]{display:none!important}

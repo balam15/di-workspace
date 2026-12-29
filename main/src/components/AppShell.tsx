@@ -73,6 +73,8 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   const [toolModal, setToolModal] = useState<{ id?: string;copy?:ToolRec } | null>(null);
   const [toolLogo, setToolLogo] = useState("");
   const [logoOpen,setLogoOpen]=useState(false);
+  const [manageTools, setManageTools] = useState(false);
+  const [reportPrint, setReportPrint] = useState<"summary" | "detail" | null>(null);
 
   const [confirmState, setConfirmState] = useState<{ title: string; message?: string; confirmLabel?: string; danger?: boolean; resolve: (v: boolean) => void } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -120,9 +122,12 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   // Non-admins cannot see Settings / User Management.
   useEffect(() => { if (!isAdmin && (page === "settings" || page === "users")) setPage("dashboard"); }, [isAdmin, page]);
 
+  // Leaving the Tools Portal exits its Manage mode, so it always opens clean.
+  useEffect(() => { if (page !== "tools" && manageTools) setManageTools(false); }, [page, manageTools]);
+
   // Back/forward restores URL state, not transient form or free-text search state.
   useEffect(() => {
-    const restore = () => { setQuery(""); setModal(null); setToolModal(null); setUserMenuOpen(false); setSidebarOpen(false);  };
+    const restore = () => { setQuery(""); setModal(null); setToolModal(null); setUserMenuOpen(false); setSidebarOpen(false); setManageTools(false);  };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, []);
@@ -135,6 +140,16 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     document.addEventListener("click", onDoc);
     return () => document.removeEventListener("click", onDoc);
   }, [userMenuOpen]);
+
+  // Print only the selected report band (summary 01–05 or detail 06).
+  // The band class is applied to the report book; reset once the print dialog closes.
+  useEffect(() => {
+    if (!reportPrint) return;
+    const done = () => setReportPrint(null);
+    window.addEventListener("afterprint", done);
+    const f = requestAnimationFrame(() => window.print());
+    return () => { window.removeEventListener("afterprint", done); cancelAnimationFrame(f); };
+  }, [reportPrint]);
 
   // ---- helpers -------------------------------------------------------------
   const toast = useCallback((t: string) => {
@@ -658,10 +673,10 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     const expiry = risk("license").length + risk("ssl").length;
     const scope = [env || "All environments", projectFilter || "All projects", appFilter || "All applications", platformFilter || "All platforms", osFilter && `OS: ${osFilter}`, monitorFilter && `Monitoring: ${monitorFilter}`, query && `Search: ${query}`].filter(Boolean).join(" · ");
     const dataset = sortedRows(reportType,filtered(reportType));
-    const sheet = (number:string,title:string,description:string,body:React.ReactNode) => <section className="report-sheet" key={number}><div className="report-sheet-heading"><span>DI WORKSPACE · DIGITAL INFRASTRUCTURE</span><h2>{number} / {title}</h2><p>{description}</p><small>{scope} · {new Date().toLocaleDateString("en-GB")}</small></div>{body}<div className="report-sheet-footer">Internal use only · {title} · Recorded inventory, not live validation</div></section>;
-    return <div className="report-page report-book">
+    const sheet = (number:string,title:string,description:string,body:React.ReactNode) => <section className={"report-sheet sheet-"+number} key={number}><div className="report-sheet-heading"><span>DI WORKSPACE · DIGITAL INFRASTRUCTURE</span><h2>{number} / {title}</h2><p>{description}</p><small>{scope} · {new Date().toLocaleDateString("en-GB")}</small></div>{body}<div className="report-sheet-footer">Internal use only · {title} · Recorded inventory, not live validation</div></section>;
+    return <div className={"report-page report-book" + (reportPrint ? " print-" + reportPrint : "")}>
       <Head title="Report" description={descr.report}/>
-      {ScopeBar(<><button onClick={()=>exportCSV(reportType)}>↓ Export CSV</button><button className="primary" onClick={()=>window.print()}>Print report</button></>)}
+      {ScopeBar(<><button onClick={()=>exportCSV(reportType)}>↓ Export CSV</button><button onClick={()=>setReportPrint("summary")} title="Print summary sheets 01–05 for the selected scope">Print summary (01–05)</button><button className="primary" onClick={()=>setReportPrint("detail")} title="Print the inventory detail register (06) for the selected scope">Print detail (06)</button></>)}
       {sheet("01","Executive summary","Scope, capacity, lifecycle and management priorities",<><div className="report-heading"><div><div className="report-eyebrow">DIGITAL INFRASTRUCTURE / INVENTORY REPORT</div><h2>Infrastructure inventory &amp; risk overview</h2><p>{scope}</p></div><span className="sub">Generated {new Date().toLocaleDateString("en-GB",{day:"2-digit",month:"short",year:"numeric"})}</span></div>
       <div className="summary report-metrics">
         <Stat k="server" label="Resource records" n={a.length} sub="Inventory records, not unique physical hosts"/>
@@ -692,10 +707,29 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     });
     const open = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
     const chosen=shown.filter(t=>picked("tools").includes(t.id)),one=chosen.length===1?chosen[0]:undefined;
+    // Clean, read-only list by default. Editors toggle "Manage" to reveal
+    // selection checkboxes and the edit / delete action bar.
+    const manage = canEdit && manageTools;
+    const leaveManage = () => { setManageTools(false); clearPick("tools"); };
+    const actions = !canEdit ? undefined : manageTools ? (
+      <ActionBar count={chosen.length} onClear={()=>clearPick('tools')}>
+        <ActionButton icon="add" label="Add tool" disabled={!canEdit||actionBusy} onClick={()=>openToolModal()}/>
+        <ActionButton icon="edit" label="Edit tool" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&openToolModal(one.id)}/>
+        <ActionButton icon="duplicate" label="Duplicate tool" disabled={!canEdit||!one||actionBusy} onClick={()=>{if(one){setToolLogo(one.logo);setToolModal({copy:one});}}}/>
+        <ActionButton icon="detail" label="Tool details" disabled={!one} onClick={()=>one&&setters.setDetail({detailId:one.id})}/>
+        <ActionButton icon="open" label="Open tool" disabled={!one} onClick={()=>one&&open(one.url)}/>
+        <ActionButton icon="delete" label="Delete selected tool" danger disabled={!canEdit||!one||actionBusy} onClick={()=>one&&void removeTool(one)}/>
+        <button type="button" className="di-tool-manage-toggle active" onClick={leaveManage}>Done</button>
+      </ActionBar>
+    ) : (
+      <div className="di-action-bar">
+        <ActionButton icon="add" label="Add tool" disabled={!canEdit||actionBusy} onClick={()=>openToolModal()}/>
+        <button type="button" className="di-tool-manage-toggle" onClick={()=>setManageTools(true)}>Manage</button>
+      </div>
+    );
     return (
       <>
-        <Head title={titles.tools} description={descr.tools}
-          actions={<ActionBar count={chosen.length} onClear={()=>clearPick('tools')}><ActionButton icon="add" label="Add tool" disabled={!canEdit||actionBusy} onClick={()=>openToolModal()}/><ActionButton icon="edit" label="Edit tool" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&openToolModal(one.id)}/><ActionButton icon="duplicate" label="Duplicate tool" disabled={!canEdit||!one||actionBusy} onClick={()=>{if(one){setToolLogo(one.logo);setToolModal({copy:one});}}}/><ActionButton icon="detail" label="Tool details" disabled={!one} onClick={()=>one&&setters.setDetail({detailId:one.id})}/><ActionButton icon="open" label="Open tool" disabled={!one} onClick={()=>one&&open(one.url)}/><ActionButton icon="delete" label="Delete selected tool" danger disabled={!canEdit||!one||actionBusy} onClick={()=>one&&void removeTool(one)}/></ActionBar>} />
+        <Head title={titles.tools} description={descr.tools} actions={actions} />
         {tools.length === 0 ? (
           <div className="empty">No tools yet.{canEdit ? " Click " : " Ask an editor to use "}<b>the add icon</b> to add one (logo, name &amp; link).</div>
         ) : shown.length === 0 ? (
@@ -704,24 +738,21 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
           [...groups.entries()].map(([cat, list]) => (
             <section className="panel toolsection" key={cat}>
               <div className="panelhead"><h2>{cat}</h2><span className="count">{list.length} tool{list.length > 1 ? "s" : ""}</span></div>
-              <div className="toolgrid">
+              <ul className={"toollist" + (manage ? " managing" : "")}>
                 {list.map((t) => (
-                  <div className="toolcard" key={t.id}>
-                    <SelectionBox label={`Select ${t.name}`} checked={picked("tools").includes(t.id)} onChange={v=>setSelection(old=>({...old,tools:v?[t.id]:[]}))}/>
-                    <button className="toollaunch" title={t.url}
-                      onClick={() => open(t.url)}>
-                      <span className="toollogo">
-                        {/manage\s*engine/i.test(t.name) ? <img src={appPath("/icons/manageengine.webp")} alt="ManageEngine"/> : t.logo
-                          // eslint-disable-next-line @next/next/no-img-element
-                          ? <img src={t.logo} alt={t.name} />
-                          : <span className="toolinitial">{t.name.slice(0, 2).toUpperCase()}</span>}
-                      </span>
-                      <span className="toolname">{t.name}</span>
-                    </button>
-
-                  </div>
+                  <li className="toolrow" key={t.id}>
+                    {manage && <SelectionBox label={`Select ${t.name}`} checked={picked("tools").includes(t.id)} onChange={v=>setSelection(old=>({...old,tools:v?[t.id]:[]}))}/>}
+                    <span className="toolrow-logo">
+                      {/manage\s*engine/i.test(t.name) ? <img src={appPath("/icons/manageengine.webp")} alt="ManageEngine"/> : t.logo
+                        // eslint-disable-next-line @next/next/no-img-element
+                        ? <img src={t.logo} alt={t.name} />
+                        : <span className="toolinitial">{t.name.slice(0, 2).toUpperCase()}</span>}
+                    </span>
+                    <a className="toolrow-name" href={t.url} target="_blank" rel="noopener noreferrer" title={t.url}>{t.name}</a>
+                    <a className="toolrow-url" href={t.url} target="_blank" rel="noopener noreferrer">{t.url}</a>
+                  </li>
                 ))}
-              </div>
+              </ul>
             </section>
           ))
         )}

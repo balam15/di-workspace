@@ -26,6 +26,7 @@ import {
     readFrameSide,
     setFigureAttributes,
 } from '@workspace/lib/docs/eigendoc';
+import { clearPositionedPageBreaks } from './page-break-clearance';
 import { pageScale } from './text-column';
 
 declare module '@tiptap/core' {
@@ -362,6 +363,8 @@ function overText(textblock: Element, x: number, y: number): boolean {
 // The body's min-height reaches the lowest positioned box, so the notes and the footer band draw below it. A doc with
 // none reads no layout. It runs at most once a frame, as each run lays out the page.
 function growBody(view: EditorView) {
+    if (view.dom.querySelector(':scope > .page-break'))
+        clearPositionedPageBreaks(view.dom, POSITIONED_SELECTOR, pageScale(view.dom));
     const boxes = view.dom.querySelectorAll(POSITIONED_SELECTOR);
     if (boxes.length === 0) {
         view.dom.style.minHeight = '';
@@ -634,12 +637,21 @@ export const PositionedFigures = Extension.create<PositionedFiguresOptions, Posi
                     };
                     // An image's height is known once it loads, which changes no doc.
                     view.dom.addEventListener('load', grow, true);
+                    const resize = () => {
+                        if (view.dom.querySelector(':scope > .page-break')) grow();
+                    };
+                    window.addEventListener('resize', resize);
+                    resize(); // An imported cover already exists on the first render.
+                    let destroyed = false;
+                    void view.dom.ownerDocument.fonts?.ready.then(() => { if (!destroyed) resize(); });
                     return {
                         update(updated, previous) {
                             if (updated.state.doc !== previous.doc) grow();
                         },
                         destroy() {
+                            destroyed = true;
                             cancelAnimationFrame(frame);
+                            window.removeEventListener('resize', resize);
                             view.dom.removeEventListener('load', grow, true);
                         },
                     };

@@ -140,7 +140,7 @@ export function writeDocx(
             ['word/styles.xml', stylesXml(pkg), `${WML}.styles+xml`],
             ['word/numbering.xml', numberingXml(pkg.abstractNums, pkg.numToAbstract), `${WML}.numbering+xml`],
             ['word/settings.xml', settingsXml(pkg), `${WML}.settings+xml`],
-            ['word/fontTable.xml', fontTableXml(pkg.checkboxes, fonts.embeds), `${WML}.fontTable+xml`],
+            ['word/fontTable.xml', fontTableXml(pkg.checkboxes, fonts.embeds, pkg.faces), `${WML}.fontTable+xml`],
             ['word/_rels/fontTable.xml.rels', relationshipsXml(fonts.relationships)],
         ],
         files: [...fonts.files.map(([name, data]) => ({ name, data })), ...pkg.images.files, ...pkg.charts.workbooks],

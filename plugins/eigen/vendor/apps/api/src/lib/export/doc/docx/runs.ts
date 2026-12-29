@@ -4,7 +4,7 @@
 
 import type { JSONContent } from '@tiptap/core';
 import { isAllowedUri } from '@tiptap/extension-link';
-import { EIGEN_FONT_NAMES, getFontName, readFontSize } from '@workspace/lib/constants/fonts';
+import { DOCUMENT_FONT_NAMES, getFontName, readFontSize } from '@workspace/lib/constants/fonts';
 import { readPageNumberKind } from '@workspace/lib/docs/eigendoc';
 import { escapeXml, escapeXmlText, stripNonXmlChars } from '@workspace/lib/xml';
 import { writeOmml } from '@workspace/math';
@@ -206,7 +206,7 @@ const MARKS = new Map<string, (attrs: Record<string, unknown>, context: Context)
             const size = readFontSize(fontSize);
             return {
                 color: colorOf(color),
-                font: name && EIGEN_FONT_NAMES.includes(name) ? name : undefined,
+                font: name && DOCUMENT_FONT_NAMES.includes(name) ? name : undefined,
                 caps: caps === 'all' || undefined,
                 smallCaps: caps === 'small' || undefined,
                 // Only a size of its own, or it would unset Small's before it.

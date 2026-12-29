@@ -2,7 +2,7 @@
 // none. It reads the theme's fonts, the font table and a run's faces by script, for readers such as the run and
 // paragraph readers.
 
-import { bundledFont, bundledFontOfCategory, DOCUMENT_FONT } from '@workspace/lib/constants/fonts';
+import { bundledFont, bundledFontOfCategory, DOCUMENT_FONT, localDocumentFont } from '@workspace/lib/constants/fonts';
 import { codePoint as dingbat } from 'dingbat-to-unicode';
 import type { XmlElement } from '../../core/xml';
 import { hasXmlName, xmlAttr, xmlChild, xmlElements } from '../../core/xml';
@@ -173,7 +173,7 @@ export function fontMark(
     fontTable?: FontTable,
     normalFont: string = DOCUMENT_FONT,
 ): string | undefined {
-    const font = bundledFontOf(name, fontTable) ?? DOCUMENT_FONT;
+    const font = (name && localDocumentFont(name)) || bundledFontOf(name, fontTable) || DOCUMENT_FONT;
     return font === normalFont ? undefined : font;
 }
 

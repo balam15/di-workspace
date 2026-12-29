@@ -80,9 +80,31 @@ export const EIGEN_FONTS: readonly EigenFont[] = [
 // A doc's text draws in it without a font mark, so a paste or an import gives it none.
 export const DOCUMENT_FONT = EIGEN_FONTS[0].name;
 
+// DI Workspace: locally installed, organization-approved document fonts. Never bundle or embed these files.
+// Keep the existing bundled registry unchanged (sheet font indices and bundled assets depend on it).
+export const LOCAL_DOCUMENT_FONTS: readonly EigenFont[] = [
+    { name: 'Calibri', category: 'sans-serif', lineHeight: 1.22 },
+    { name: 'Calibri Light', category: 'sans-serif', lineHeight: 1.22 },
+    { name: 'HP Simplified Hans', category: 'sans-serif', lineHeight: 1.20 },
+    { name: 'Consolas', category: 'monospace', lineHeight: 1.22 },
+];
+export const DOCUMENT_FONTS = [...EIGEN_FONTS, ...LOCAL_DOCUMENT_FONTS];
+export const DOCUMENT_FONT_NAMES = DOCUMENT_FONTS.map((font) => font.name);
+export function localDocumentFont(name: string): string | undefined {
+    const key = name.trim().toLowerCase();
+    if (key === 'hp simplified hans regular' || key === 'hp simplified hans bold') return 'HP Simplified Hans';
+    return LOCAL_DOCUMENT_FONTS.find((font) => font.name.toLowerCase() === key)?.name;
+}
+export function documentFontOfStack(stack: string): string | undefined {
+    return stack.split(',').map((family) => {
+        const name = family.replace(/['"]/g, '');
+        return localDocumentFont(name) ?? bundledFont(name);
+    }).find((name) => name !== undefined);
+}
+
 // A family's single line. A family Eigen doesn't bundle draws in the document font, so it takes that font's line.
 export function fontLineHeight(name: string): number {
-    return (EIGEN_FONTS.find((font) => font.name === name) ?? EIGEN_FONTS[0]).lineHeight;
+    return (DOCUMENT_FONTS.find((font) => font.name === name) ?? EIGEN_FONTS[0]).lineHeight;
 }
 
 // The size a doc's text draws at without a size mark, as eigen-prose.css sets the body, in pt.
@@ -132,6 +154,8 @@ export const EIGEN_FONT_NAMES: readonly string[] = EIGEN_FONTS.map((font) => fon
 // emoji face holds the digits, # and * for its keycaps, so a stack without a text face before it would draw them there.
 export function getFontFamily(fontName: string): string {
     const bundled = EIGEN_FONTS.find((font) => font.name === fontName);
+    const local = LOCAL_DOCUMENT_FONTS.find((font) => font.name === fontName);
+    if (local) return `'${local.name}', ${getFontFamily(bundledFontOfCategory(local.category) ?? DOCUMENT_FONT)}`;
     if (bundled) return fontStack(bundled);
     return `'${fontName}', ${getFontFamily(bundledFont(fontName) ?? DOCUMENT_FONT)}`;
 }
@@ -139,8 +163,8 @@ export function getFontFamily(fontName: string): string {
 // A name expands to its stack; any other value, such as a whole stack a doc stores, passes through. Unlike
 // getFontFamily this must not wrap an unknown value, or a stored stack would be wrapped twice.
 export function fontNameToCss(value: string): string {
-    const bundled = EIGEN_FONTS.find((font) => font.name === value);
-    return bundled ? fontStack(bundled) : value;
+    const bundled = DOCUMENT_FONTS.find((font) => font.name === value);
+    return bundled ? getFontFamily(bundled.name) : value;
 }
 
 // The fallback faces' slices cover disjoint characters, so their order never decides which face draws a glyph.
@@ -153,7 +177,7 @@ function fontStack(font: EigenFont): string {
 // fontNameToCss draws it as it was.
 export function getFontName(value: string): string {
     const first = value.match(/^\s*['"]?([^'",]+)['"]?/)?.[1]?.trim();
-    const match = first ? EIGEN_FONTS.find((font) => font.name === first) : undefined;
+    const match = first ? DOCUMENT_FONTS.find((font) => font.name === first) : undefined;
     return match ? match.name : value;
 }
 

@@ -1,4 +1,5 @@
 "use client";
+import {ActionBar,ActionButton,SelectionBox,ActionDialog} from "@/components/ActionToolbar";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Head } from "@/components/common";
 import { ProjectSelect } from "@/components/RecordFields";
@@ -50,8 +51,9 @@ export interface DiagramViewProps {
 
 type Snapshot = { requestId: string; resolve: (xml: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
 export default function DiagramView(props: DiagramViewProps) {
-  const { drawioUrl, diagrams, env, projectFilter, appFilter, platformFilter, query, setSelectedId, canEdit, onAdd, onUpdateMeta, onRemove, toast, confirm, scopeNode } = props;
+  const { drawioUrl, diagrams, env, projectFilter, appFilter, platformFilter, query, selectedId, setSelectedId, canEdit, onAdd, onUpdateMeta, onRemove, toast, confirm, scopeNode } = props;
   const [metaId, setMetaId] = useState("");
+  const [chosenId,setChosenId]=useState("");const [uploadOpen,setUploadOpen]=useState(false);const [info,setInfo]=useState<DiagramRec|null>(null);
   const [editor, setEditor] = useState<DiagramRec | null>(null);
   const [localSearch, setLocalSearch] = useState("");
   const [sort, setSort] = useState<{ key: keyof DiagramRec; asc: boolean }>({key:"project",asc:true});
@@ -142,8 +144,9 @@ export default function DiagramView(props: DiagramViewProps) {
     if (snapshot.current) { clearTimeout(snapshot.current.timer); snapshot.current.reject(new Error("Editor closed")); snapshot.current = null; }
     session.current = null; readyRef.current = false; initialized.current = false;
     if (dialogRef.current?.open) dialogRef.current.close();
-    setEditor(null); setReady(false);
+    setEditor(null); setReady(false); setSelectedId("");
   }
+  useEffect(()=>{if(editor&&editor.id!==selectedId){if(snapshot.current){clearTimeout(snapshot.current.timer);snapshot.current.reject(new Error("Editor closed"));snapshot.current=null;}session.current=null;readyRef.current=false;initialized.current=false;dialogRef.current?.close();setEditor(null);setReady(false);return;}if(!editor&&selectedId){const d=diagrams.find(x=>x.id===selectedId);if(d)openEditor(d);}},[selectedId,editor,diagrams]);
   function captureXml(): Promise<string> {
     if (!readyRef.current || !iframeRef.current?.contentWindow) return Promise.reject(new Error("Draw.io is not connected."));
     if (snapshot.current) return Promise.reject(new Error("A diagram export is already in progress."));
@@ -189,10 +192,10 @@ export default function DiagramView(props: DiagramViewProps) {
   async function newDiagram() {
     if (!(await confirm({ title: "Create new diagram", message: "Start a new blank diagram?", confirmLabel: "Create" }))) return;
     const created = await onAdd({ name: "Untitled diagram", filename: "untitled.drawio", app: appFilter || "Unassigned", project: projectFilter || "Unassigned", platform: platformFilter || "", env: env || "ALL", xml: BLANK_XML });
-    if (created) { setSelectedId(created.id); setMetaId(created.id); }
+    if (created) { setMetaId(created.id); }
   }
-  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const f = e.target.files?.[0]; e.target.value = "";
+  async function importDiagram(f:File|undefined) {
+    setUploadOpen(false);
     if (!f) return;
     try {
       if (f.size > 5 * 1024 * 1024) throw Error("File limit is 5 MB");
@@ -200,13 +203,16 @@ export default function DiagramView(props: DiagramViewProps) {
       if (!looksLikeDrawio(xml)) throw Error("Not a Draw.io file (.drawio / .xml)");
       if (!(await confirm({ title: "Import diagram", message: `Import "${f.name}" as a new diagram?`, confirmLabel: "Import" }))) return;
       const created = await onAdd({ name: f.name.replace(/\.(drawio|xml)$/i, ""), filename: f.name, app: appFilter || "Unassigned", project: projectFilter || "Unassigned", platform: platformFilter || "", env: env || "ALL", xml });
-      if (created) { setSelectedId(created.id); setMetaId(created.id); }
+      if (created) { setMetaId(created.id); }
     } catch (error) { toast("Cannot import: " + (error as Error).message); }
   }
 
+  const chosen=items.find(d=>d.id===chosenId);
   return <>
     <Head title="Inventory Diagram" description="Browse architecture diagrams. Click a diagram name to open Draw.io in a full-screen editor." />
-    {scopeNode?.(<><button disabled={!canEdit} onClick={() => fileRef.current?.click()}>↑ Import</button><button className="primary" disabled={!canEdit} onClick={newDiagram}>+ New diagram</button><input ref={fileRef} type="file" accept=".drawio,.xml" hidden onChange={onFile}/></>)}
+    {scopeNode?.(<ActionBar count={chosen?1:0} onClear={()=>setChosenId('')}><ActionButton icon="add" label="New diagram" disabled={!canEdit} onClick={()=>void newDiagram()}/><ActionButton icon="upload" label="Import diagram" disabled={!canEdit} onClick={()=>setUploadOpen(true)}/><ActionButton icon="edit" label="Edit diagram" disabled={!canEdit||!chosen} onClick={()=>chosen&&openEditor(chosen)}/><ActionButton icon="duplicate" label="Duplicate diagram" disabled={!canEdit||!chosen} onClick={async()=>{if(!chosen||!await confirm({title:'Duplicate diagram',message:`Create a copy of ${chosen.name}?`}))return;const d=await onAdd({name:chosen.name+' - Copy',filename:'copy-'+chosen.filename,project:chosen.project,app:chosen.app,env:chosen.env,platform:chosen.platform,xml:chosen.xml});if(d)setChosenId(d.id);}}/><ActionButton icon="detail" label="Diagram details" disabled={!chosen} onClick={()=>chosen&&setInfo(chosen)}/><ActionButton icon="download" label="Download diagram" disabled={!chosen} onClick={()=>chosen&&download(chosen.filename||'diagram.drawio',chosen.xml)}/><ActionButton icon="delete" label="Delete diagram" danger disabled={!canEdit||!chosen} onClick={async()=>{if(chosen&&await confirm({title:'Delete diagram',message:`Delete ${chosen.name}?`,danger:true,confirmLabel:'Delete'})){await onRemove(chosen.id);setChosenId('');}}}/></ActionBar>)}
+    {uploadOpen&&<ActionDialog title="Import diagram" onClose={()=>setUploadOpen(false)}><div className="di-upload-target" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();void importDiagram(e.dataTransfer.files[0]);}}><div><ActionButton icon="upload" label="Choose diagram file" onClick={()=>fileRef.current?.click()}/><p>Drag and drop a Draw.io file here, or choose a file.</p><small>.drawio / .xml · 5 MiB maximum</small><input ref={fileRef} type="file" accept=".drawio,.xml" hidden onChange={e=>void importDiagram(e.currentTarget.files?.[0])}/></div></div></ActionDialog>}
+    {info&&<ActionDialog title={info.name} onClose={()=>setInfo(null)}><p>Project: {info.project}</p><p>Application: {info.app}</p><p>Environment: {info.env}</p><p>Platform: {info.platform}</p><p>File: {info.filename}</p>{canEdit&&<ActionButton icon="edit" label="Edit diagram metadata" onClick={()=>{setMetaId(info.id);setInfo(null);}}/>}</ActionDialog>}
     <section className="panel">
       <div className="panelhead">
         <div className="actions"><h2>Diagram library</h2><input className={styles.search} aria-label="Search diagrams" placeholder="Search diagram, project, application…" value={localSearch} onChange={e => setLocalSearch(e.target.value)} />{localSearch && <button onClick={() => setLocalSearch("")}>Clear</button>}</div>
@@ -214,17 +220,14 @@ export default function DiagramView(props: DiagramViewProps) {
       </div>
       <div className="tablewrap">
         <table className={styles.table}>
-          <thead><tr>{([["project","Project"],["name","Diagram name"],["app","Application"],["env","Environment"],["platform","Platform"],["updatedAt","Last updated"]] as const).map(([key,label])=><th key={key} aria-sort={sort.key===key ? sort.asc ? "ascending" : "descending" : "none"}><button className="sort-heading" onClick={()=>setSort(old=>({key,asc:old.key===key ? !old.asc : true}))}>{label}<span aria-hidden="true">{sort.key===key ? sort.asc ? "↑" : "↓" : "↕"}</span></button></th>)}<th>Action</th></tr></thead>
-          <tbody>{items.map(d => <tr key={d.id}>
+          <thead><tr><th className="di-select-col"/>{([["project","Project"],["name","Diagram name"],["app","Application"],["env","Environment"],["platform","Platform"],["updatedAt","Last updated"]] as const).map(([key,label])=><th key={key} aria-sort={sort.key===key ? sort.asc ? "ascending" : "descending" : "none"}><button className="sort-heading" onClick={()=>setSort(old=>({key,asc:old.key===key ? !old.asc : true}))}>{label}<span aria-hidden="true">{sort.key===key ? sort.asc ? "↑" : "↓" : "↕"}</span></button></th>)}<th>Action</th></tr></thead>
+          <tbody>{items.map(d => <tr key={d.id} className={chosenId===d.id?"selectedrow":""}><td><SelectionBox label={`Select ${d.name}`} checked={chosenId===d.id} onChange={v=>setChosenId(v?d.id:"")}/></td>
             <td>{d.project || "Unassigned"}</td>
             <td><button type="button" className={styles.name} onClick={() => openEditor(d)} title={`Open ${d.name}`}><img src={drawioIcon} alt="" width={18} height={18} />{d.name}</button></td>
             <td>{d.app || "Unassigned"}</td><td><span className="pill">{d.env || "ALL"}</span></td>
             <td>{d.platform ? <TechnologyLabel value={d.platform} kind="platform" size={16} /> : "—"}</td>
             <td>{dateLabel(d.updatedAt)}</td>
-            <td><div className={styles.rowActions}>
-              <button onClick={() => download(d.filename || "diagram.drawio", d.xml)}>Download</button>
-              {canEdit && <><button onClick={() => { setSelectedId(d.id); setMetaId(d.id); }}>Edit details</button><button onClick={async () => { if (await confirm({ title: "Remove diagram", message: `Delete "${d.name}"? This cannot be undone.`, confirmLabel: "Delete", danger: true })) onRemove(d.id); }}>Remove</button></>}
-            </div></td>
+            <td><ActionButton icon="detail" label="Diagram details" onClick={()=>setInfo(d)}/>{canEdit&&<ActionButton icon="edit" label="Edit metadata" onClick={()=>setMetaId(d.id)}/>}</td>
           </tr>)}</tbody>
         </table>
         {!items.length && <div className="empty">{diagrams.length ? "No diagrams match the current filters." : "No diagrams yet. Import a file or create a new diagram."}</div>}

@@ -1,5 +1,6 @@
 import {NextResponse} from 'next/server';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
+import {manifest,partLength,joinImageParts,IMAGE_CHUNK_JSON_MAX} from '@/lib/knowledge-upload';
 import {prisma} from '@/lib/prisma';
 import {guard} from '@/lib/auth';
 import {canAccess,type ProjectProfile} from '@/lib/workspace';
@@ -20,7 +21,7 @@ type User={role:string;username:string};
 type ImageRow=ObjectRef&{image_id:string;width:number;height:number;data:Uint8Array|null};
 type Stage=ObjectRef&{token:string;image_id:string;width:number;height:number};
 async function access(tx:Prisma.TransactionClient,project:string,user:User,lock=false){if(!project)return;const rows=lock?await tx.$queryRaw<ProjectProfile[]>`SELECT * FROM public.workspace_projects WHERE name=${project} FOR SHARE`:await tx.$queryRaw<ProjectProfile[]>`SELECT * FROM public.workspace_projects WHERE name=${project}`;if(!rows.length||!canAccess(user.role,user.username,rows[0].members))throw new EntryError('Project access not granted.',403);}
-async function getEntry(tx:Prisma.TransactionClient,id:string,kind:KnowledgeKind,lock=false){const rows=lock?await tx.$queryRaw<KnowledgeEntry[]>`SELECT id::text,kind,title,category,state,project,revision,created_by,updated_by,created_at,updated_at,payload FROM public.workspace_knowledge WHERE id=${id}::bigint AND kind=${kind} FOR UPDATE`:await tx.$queryRaw<KnowledgeEntry[]>`SELECT id::text,kind,title,category,state,project,revision,created_by,updated_by,created_at,updated_at,payload FROM public.workspace_knowledge WHERE id=${id}::bigint AND kind=${kind}`;if(!rows[0])throw new EntryError('Entry not found.',404);return rows[0];}
+async function getEntry(tx:Prisma.TransactionClient,id:string,kind:KnowledgeKind,lock=false){const rows=lock?await tx.$queryRaw<KnowledgeEntry[]>`SELECT id::text,kind,title,category,state,project,revision,created_by,updated_by,created_at,updated_at,payload FROM public.workspace_knowledge WHERE id=${id}::bigint AND kind=${kind} AND deleted_at IS NULL FOR UPDATE`:await tx.$queryRaw<KnowledgeEntry[]>`SELECT id::text,kind,title,category,state,project,revision,created_by,updated_by,created_at,updated_at,payload FROM public.workspace_knowledge WHERE id=${id}::bigint AND kind=${kind} AND deleted_at IS NULL`;if(!rows[0])throw new EntryError('Entry not found.',404);return rows[0];}
 async function scope(tx:Prisma.TransactionClient,user:User,kind:KnowledgeKind,project:string,id:string,lock=false){await access(tx,project,user,lock);if(id){const old=await getEntry(tx,id,kind,lock);await access(tx,old.project,user,lock);if(old.project!==project&&user.role!=='Admin')throw new EntryError('Only administrators may change an existing entry’s visibility scope.',403);return old;}}
 async function hydrate(entry:KnowledgeEntry){const ref=(await prisma.$queryRaw<ObjectRef[]>`SELECT object_key,bucket,endpoint,sha256,size FROM public.workspace_knowledge_content WHERE entry_id=${entry.id}::bigint AND revision=${entry.revision}`)[0];if(!ref)return entry;const bytes=await getKnowledge(ref,MAX_CONTENT_BYTES);let payload:Record<string,string>;try{payload=JSON.parse(Buffer.from(bytes).toString('utf8'));if(!payload||Array.isArray(payload)||typeof payload!=='object'||Object.values(payload).some(v=>typeof v!=='string'))throw Error();}catch{throw new EntryError('Invalid knowledge content object.',409);}return {...entry,payload};}
 async function assetData(row:ImageRow){if(row.object_key)return getKnowledge(row,MAX_IMAGE_BYTES);if(row.data)return Uint8Array.from(row.data);throw new EntryError('Image object missing.',409);}
@@ -44,13 +45,58 @@ export async function GET(req:Request){const g=await guard();if(!g.ok)return g.r
   return NextResponse.json({entry,history},{headers:noCache});
  }
  const search=(q.get('q')||'').trim().slice(0,200),category=(q.get('category')||'').slice(0,80),state=(q.get('state')||'').slice(0,40),page=Math.min(10000,Math.max(1,Number(q.get('page'))||1));if(!Number.isInteger(page))throw new EntryError('Invalid page.');
- const rows=await prisma.$queryRaw<KnowledgeEntry[]>`SELECT id::text,kind,title,category,state,project,revision,created_by,updated_by,created_at,updated_at,jsonb_build_object('priority',payload->>'priority','resolver',payload->>'resolver','externalRef',payload->>'externalRef','summary',payload->>'summary','tags',payload->>'tags') AS payload FROM public.workspace_knowledge k WHERE kind=${kind} AND (${g.user.role}<>'Viewer' OR kind<>'wiki' OR state<>'Draft') AND (project='' OR EXISTS(SELECT 1 FROM public.workspace_projects p WHERE p.name=k.project AND (${g.user.role}='Admin' OR EXISTS(SELECT 1 FROM unnest(p.members) m WHERE lower(m)=lower(${g.user.username}))))) AND (${category}='' OR category=${category}) AND (${state}='' OR state=${state}) AND (${search}='' OR strpos(lower(concat_ws(' ',title,project,category,payload->>'tags',payload->>'externalRef',payload->>'resolver',payload->>'issue',payload->>'summary',payload->>'content',id::text,(CASE WHEN kind='incident' THEN 'INC-' ELSE 'KB-' END)||to_char(created_at,'YYYY')||'-'||lpad(id::text,6,'0'))),lower(${search}))>0 OR search_vector @@ plainto_tsquery('simple',${search})) ORDER BY updated_at DESC,id DESC LIMIT 26 OFFSET ${(page-1)*25}`;
+ const rows=await prisma.$queryRaw<KnowledgeEntry[]>`SELECT id::text,kind,title,category,state,project,revision,created_by,updated_by,created_at,updated_at,jsonb_build_object('priority',payload->>'priority','resolver',payload->>'resolver','externalRef',payload->>'externalRef','summary',payload->>'summary','tags',payload->>'tags') AS payload FROM public.workspace_knowledge k WHERE kind=${kind} AND deleted_at IS NULL AND (${g.user.role}<>'Viewer' OR kind<>'wiki' OR state<>'Draft') AND (project='' OR EXISTS(SELECT 1 FROM public.workspace_projects p WHERE p.name=k.project AND (${g.user.role}='Admin' OR EXISTS(SELECT 1 FROM unnest(p.members) m WHERE lower(m)=lower(${g.user.username}))))) AND (${category}='' OR category=${category}) AND (${state}='' OR state=${state}) AND (${search}='' OR strpos(lower(concat_ws(' ',title,project,category,payload->>'tags',payload->>'externalRef',payload->>'resolver',payload->>'issue',payload->>'summary',payload->>'content',id::text,(CASE WHEN kind='incident' THEN 'INC-' ELSE 'KB-' END)||to_char(created_at,'YYYY')||'-'||lpad(id::text,6,'0'))),lower(${search}))>0 OR search_vector @@ plainto_tsquery('simple',${search})) ORDER BY updated_at DESC,id DESC LIMIT 26 OFFSET ${(page-1)*25}`;
  return NextResponse.json({rows:rows.slice(0,25),more:rows.length>25},{headers:noCache});
  }catch(e){return err(e);}}
 export async function POST(req:Request){const g=await guard('Editor');if(!g.ok)return g.res;
  const origin=req.headers.get('origin');if(req.headers.get('sec-fetch-site')==='cross-site')return fail('Invalid origin',403);if(origin){try{const u=new URL(origin);if(u.protocol!=='https:'||u.host!==req.headers.get('host'))return fail('Invalid origin',403);}catch{return fail('Invalid origin',403);}}
  try{
  const q=new URL(req.url).searchParams;
+ const action=q.get('action');
+ if(action==='delete'){const kind=kindOf(q.get('kind')),id=idOf(q.get('id')),revision=Number(q.get('revision'));if(!Number.isSafeInteger(revision)||revision<1)throw new EntryError('Revision required.');await prisma.$transaction(async tx=>{const entry=await getEntry(tx,id,kind,true);await access(tx,entry.project,g.user,true);if(entry.revision!==revision)throw new EntryError('Entry changed. Refresh before deleting.',409);await tx.$executeRaw`UPDATE public.workspace_knowledge SET deleted_at=now(),deleted_by=${g.user.username} WHERE id=${id}::bigint`;});return NextResponse.json({ok:true});}
+
+ if(action==='image-status'||action==='image-part'||action==='image-complete'){
+  const kind=kindOf(q.get('kind')),project=q.get('project')||'',id=q.get('id')?idOf(q.get('id')):'',image=q.get('image')||'',username=g.user.username;
+  if(project.length>160||!IMAGE_ID.test(image))throw new EntryError('Invalid image upload.');
+  await scope(prisma,g.user,kind,project,id);
+  let body:Record<string,unknown>,m:ReturnType<typeof manifest>;
+  try{body=JSON.parse((await bounded(req,IMAGE_CHUNK_JSON_MAX)).toString('utf8'));m=manifest(body);}catch(e){if(e instanceof EntryError)throw e;throw new EntryError('Invalid image upload manifest.');}
+  let partData:Buffer|undefined,part=-1;
+  if(action==='image-part'){
+   try{if(typeof body.part!=='number'||typeof body.data!=='string')throw Error();part=body.part;const length=partLength(m,part);if(body.data.length!==4*Math.ceil(length/3))throw Error();partData=Buffer.from(body.data,'base64');if(partData.length!==length||partData.toString('base64')!==body.data)throw Error();}catch{throw new EntryError('Invalid image part.');}
+  }
+  // Expired temporary parts are reclaimed on a subsequent upload and on startup.
+  if(action==='image-status')await prisma.$executeRaw`DELETE FROM public.workspace_knowledge_upload_parts WHERE expires_at<=now()`;
+  const reply=await prisma.$transaction(async tx=>{
+   await scope(tx,g.user,kind,project,id,true);
+   await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${'knowledge-stage:'+username},0))`;
+   const prior=(await tx.$queryRaw<{token:string}[]>`SELECT token::text FROM public.workspace_knowledge_uploads WHERE username=${username} AND kind=${kind} AND project=${project} AND target_id=${id} AND image_id=${image}::uuid AND sha256=${m.sha256} AND size=${m.size} AND expires_at>now() ORDER BY expires_at DESC LIMIT 1`)[0];
+   if(prior)return {token:prior.token};
+   if(action==='image-status'){
+    const parts=await tx.$queryRaw<{part_no:number}[]>`SELECT part_no FROM public.workspace_knowledge_upload_parts WHERE username=${username} AND kind=${kind} AND project=${project} AND target_id=${id} AND image_id=${image}::uuid AND sha256=${m.sha256} AND total_size=${m.size} AND expires_at>now() ORDER BY part_no`;
+    return {parts:parts.map(x=>x.part_no)};
+   }
+   if(action==='image-part'&&partData){
+    await tx.$executeRaw`DELETE FROM public.workspace_knowledge_upload_parts WHERE username=${username} AND expires_at<=now()`;
+    const existing=(await tx.$queryRaw<{data:Uint8Array;total_size:number}[]>`SELECT data,total_size FROM public.workspace_knowledge_upload_parts WHERE username=${username} AND kind=${kind} AND project=${project} AND target_id=${id} AND image_id=${image}::uuid AND sha256=${m.sha256} AND part_no=${part}`)[0];
+    if(existing){if(existing.total_size!==m.size||!Buffer.from(existing.data).equals(partData))throw new EntryError('Conflicting image part.',409);return {part};}
+    const quota=(await tx.$queryRaw<{size:number;n:number}[]>`SELECT COALESCE(sum(octet_length(data)),0)::int AS size,count(*)::int AS n FROM public.workspace_knowledge_upload_parts WHERE username=${username} AND expires_at>now()`)[0];
+    if(quota.size+partData.length>16*1024*1024||quota.n>=256)throw new EntryError('Temporary upload limit reached. Complete pending images or retry after expiration.',429);
+    await tx.$executeRaw`INSERT INTO public.workspace_knowledge_upload_parts(username,kind,project,target_id,image_id,sha256,total_size,part_no,data) VALUES(${username},${kind},${project},${id},${image}::uuid,${m.sha256},${m.size},${part},${partData})`;
+    return {part};
+   }
+   const parts=await tx.$queryRaw<{part_no:number;data:Uint8Array}[]>`SELECT part_no,data FROM public.workspace_knowledge_upload_parts WHERE username=${username} AND kind=${kind} AND project=${project} AND target_id=${id} AND image_id=${image}::uuid AND sha256=${m.sha256} AND total_size=${m.size} AND expires_at>now() ORDER BY part_no`;
+   let data:Buffer,dims:ReturnType<typeof pngSize>;
+   try{data=Buffer.from(joinImageParts(m,parts));if(createHash('sha256').update(data).digest('hex')!==m.sha256)throw Error('Image checksum mismatch.');dims=pngSize(data);}catch(e){throw new EntryError((e as Error).message,409);}
+   const pending=(await tx.$queryRaw<{n:number}[]>`SELECT count(*)::int AS n FROM public.workspace_knowledge_uploads WHERE username=${username} AND expires_at>now()`)[0].n;
+   if(pending>=120)throw new EntryError('Too many pending uploads. Save existing drafts or retry after expiration.',429);
+   const token=randomUUID(),ref=await putKnowledge('image',data);
+   await tx.$executeRaw`INSERT INTO public.workspace_knowledge_uploads(token,image_id,username,kind,project,target_id,object_key,bucket,endpoint,sha256,size,width,height) VALUES(${token}::uuid,${image}::uuid,${username},${kind},${project},${id},${ref.object_key},${ref.bucket},${ref.endpoint},${ref.sha256},${ref.size},${dims.width},${dims.height})`;
+   await tx.$executeRaw`DELETE FROM public.workspace_knowledge_upload_parts WHERE username=${username} AND kind=${kind} AND project=${project} AND target_id=${id} AND image_id=${image}::uuid AND sha256=${m.sha256}`;
+   return {token};
+  },{timeout:85000,maxWait:10000});
+  return NextResponse.json(reply,{headers:noCache});
+ }
  if(q.get('action')==='image-upload'){
   const kind=kindOf(q.get('kind')),project=q.get('project')||'',id=q.get('id')?idOf(q.get('id')):'',image=q.get('image')||'';
   if(project.length>160||!IMAGE_ID.test(image)||req.headers.get('content-type')!=='image/png')throw new EntryError('Invalid image upload.');await scope(prisma,g.user,kind,project,id);

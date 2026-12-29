@@ -14,6 +14,7 @@ import {
     readOutline,
     readTocLevelStyle,
     readTocLevels,
+    readTocSourcePages,
     TableOfContentsNode,
     TOC_LEVEL_KEYS,
     TOC_PRESET_ATTRIBUTE,
@@ -108,17 +109,46 @@ class TableOfContentsView implements NodeView {
         this.dom.setAttribute('data-levels', String(levels));
         // A page-less doc draws Links whatever is stored. A switch to it is no transaction, so the stylesheet draws
         // that from the page instead.
-        this.dom.setAttribute(TOC_PRESET_ATTRIBUTE, tocPreset(node.attrs, false));
+        const preset = tocPreset(node.attrs, false);
+        this.dom.setAttribute(TOC_PRESET_ATTRIBUTE, preset);
+        const sourcePages = readTocSourcePages(node.attrs['sourcePages']);
+        const normalize = (value: string) => value.replace(/\s+/g, ' ').trim();
+        const sourceLabels = new Map<string, string | null>();
+        for (const item of sourcePages) sourceLabels.set(normalize(item.text), sourceLabels.has(normalize(item.text)) ? null : item.page);
+        const seen = new Map<string, number>();
+        for (const entry of entries) seen.set(normalize(entry.text), (seen.get(normalize(entry.text)) ?? 0) + 1);
         const looks = TOC_LEVEL_KEYS.map((key) => tocLevelCss(readTocLevelStyle(node.attrs[key]), BOLD_WEIGHT));
         const lines: HTMLElement[] = entries.flatMap(({ level, text }, index) => {
             if (level > levels) return [];
             const line = document.createElement('a');
             line.setAttribute('data-level', String(level));
+            line.setAttribute('data-di-toc-row', '');
             // As wide as its text, so a press beside an entry selects the table of contents too.
             line.className = 'w-fit';
-            line.textContent = text;
+            const page = preset !== 'links' && seen.get(normalize(text)) === 1 ? sourceLabels.get(normalize(text)) : null;
+            if (preset !== 'links') {
+                line.className = '';
+                line.style.display = 'flex';
+                line.style.alignItems = 'baseline';
+                line.style.gap = '0.35em';
+                const title = document.createElement('span');
+                title.textContent = text;
+                title.style.minWidth = '0';
+                const leader = document.createElement('span');
+                leader.style.flex = '1';
+                if (preset === 'dotted') leader.style.borderBottom = '1px dotted currentColor';
+                leader.setAttribute('aria-hidden', 'true');
+                const number = document.createElement('span');
+                number.textContent = page ?? '';
+                number.dataset.diScreenPage = String(index);
+                number.dataset.diSourcePage = page ?? '';
+                number.title = page ? 'Original Word page reference (not recalculated)' : 'Approximate screen page, not Word page';
+                number.style.flex = '0 0 3.5em';
+                number.style.textAlign = 'right';
+                line.append(title, leader, number);
+            } else line.textContent = text;
             const look = looks[level - 1];
-            if (look) line.setAttribute('style', look);
+            if (look) line.style.cssText += '; ' + look;
             // A jump puts the caret in the heading. ProseMirror leaves a press whose default is prevented alone, so
             // it doesn't select the node on the release either.
             line.addEventListener('mousedown', (event) => {
@@ -133,6 +163,15 @@ class TableOfContentsView implements NodeView {
             empty.className = 'text-muted-foreground print:hidden';
             empty.textContent = 'Headings you add appear here';
             lines.push(empty);
+        }
+        if (preset !== 'links' && lines.length && entries.length) {
+            const note = document.createElement('p');
+            note.className = 'text-muted-foreground';
+            note.style.fontSize = '9pt';
+            note.setAttribute('data-di-toc-row', '');
+            note.setAttribute('data-di-toc-note', '');
+            note.textContent = sourcePages.length ? 'Original Word references where available; numbers prefixed ~ are screen estimates.' : 'Screen page estimates (~), not Word pagination.';
+            lines.unshift(note);
         }
         this.dom.replaceChildren(...lines);
     }

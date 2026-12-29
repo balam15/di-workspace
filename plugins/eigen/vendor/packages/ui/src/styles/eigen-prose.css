@@ -259,13 +259,14 @@
     /* Page break */
 
     .page-break {
-        border-top: 1px dashed var(--color-muted-foreground);
         margin: 1.5em 0;
+        padding-top: var(--di-page-break-clearance, 0px);
     }
 
     .page-break::after {
         content: "Page break";
         display: block;
+        border-top: 1px dashed var(--color-muted-foreground);
         font-size: 0.75rem;
         line-height: 1;
         color: var(--color-muted-foreground);
@@ -975,6 +976,7 @@ mtable[columnalign="left"] > mtr > mtd {
     .tiptap .page-break {
         break-after: page;
         margin: 0;
+        padding-top: 0;
         border: none;
     }
 

@@ -2,7 +2,7 @@
 import React,{useEffect,useRef,useState} from "react";
 import EigenEditorPanel,{eigenAction,type EigenSession} from "./EigenEditorPanel";
 import {MAX_FILE,isEditableText,type WorkspaceFile} from "@/lib/workspace";
-export default function DocumentEditor({file,downloadUrl,canEdit,onSave,onExit,onVersionChange}:{file:WorkspaceFile;downloadUrl:string;canEdit:boolean;onSave:(bytes:ArrayBuffer,version:number)=>Promise<number>;onExit:()=>void;onVersionChange?:()=>void}){
+export default function DocumentEditor({file,downloadUrl,canEdit,onSave,onExit,onVersionChange,autoCollaborate=false,onCollaborate}:{file:WorkspaceFile;downloadUrl:string;canEdit:boolean;onSave:(bytes:ArrayBuffer,version:number)=>Promise<number>;onExit:()=>void;onVersionChange?:()=>void;autoCollaborate?:boolean;onCollaborate?:()=>void}){
  const panel=useRef<HTMLDivElement>(null),frame=useRef<HTMLIFrameElement>(null),session=useRef(""),loaded=useRef(false),saving=useRef(false),dirty=useRef(false),version=useRef(file.version),alive=useRef(true);
  const [nonce,setNonce]=useState(""),[status,setStatus]=useState("Connecting editor…"),[error,setError]=useState(""),[busy,setBusy]=useState(false),[fullscreen,setFullscreen]=useState(false);
  const [preparing,setPreparing]=useState(false),[importStatus,setImportStatus]=useState("");
@@ -11,15 +11,18 @@ export default function DocumentEditor({file,downloadUrl,canEdit,onSave,onExit,o
  const editable=canEdit&&!officePreview&&(isEditableText(file.name)||/\.xlsx$/i.test(file.name));
  const eigenCandidate=canEdit&&/\.(docx|xlsx|pptx)$/i.test(file.name)&&file.size<=MAX_FILE;
  const [eigen,setEigen]=useState<EigenSession|null>(null);
+ const mounted=useRef(false),autoAttempt=useRef(false);
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
  async function prepareEigen(){
   if(preparing||saving.current||dirty.current){setImportStatus("Save or discard current changes first.");return;}
   setPreparing(true);setImportStatus("");
   try{const u=new URL(downloadUrl,location.origin);if(u.origin!==location.origin)throw Error("Invalid document URL");
    const project=u.searchParams.get('project'),id=u.searchParams.get('id');if(!project||!id)throw Error('Invalid document URL');
-   const result=await eigenAction('open',project,id,{version:version.current});if(typeof result.url!=="string"||!result.url.startsWith('/di-eigen/')||!result.grant)throw Error('Invalid editor session');setEigen(result);
+   const result=await eigenAction('open',project,id,{version:version.current});if(typeof result.url!=="string"||!result.url.startsWith('/di-eigen/')||!result.grant)throw Error('Invalid editor session');if(mounted.current){setEigen(result);onCollaborate?.();}
   }catch(e){setImportStatus(e instanceof Error?e.message:'Editor preparation failed');}finally{setPreparing(false);}
  }
 
+ useEffect(()=>{if(!autoCollaborate){autoAttempt.current=false;if(eigen)setEigen(null);return;}if(eigenCandidate&&!eigen&&!autoAttempt.current){autoAttempt.current=true;void prepareEigen();}},[autoCollaborate,eigenCandidate,eigen]);
  useEffect(()=>{const change=()=>setFullscreen(document.fullscreenElement===panel.current);document.addEventListener("fullscreenchange",change);return()=>document.removeEventListener("fullscreenchange",change);},[]);
  useEffect(()=>{const n=crypto.randomUUID();session.current=n;setNonce(n);},[]);
  useEffect(()=>{if(!nonce||eigen)return;alive.current=true;loaded.current=false;const ac=new AbortController();let openStarted=0;

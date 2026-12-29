@@ -837,6 +837,23 @@ const TiptapEditor = ({
                                 <style>
                                     {pageStylesheet(pageSetup, '[data-document]')}
                                     {pageless && `\n${pagelessStylesheet}`}
+                                    {`@media print {
+                                        .printable[data-document] {
+                                            transform: none !important;
+                                            margin: 0 !important;
+                                            padding: 0 !important;
+                                            width: auto !important;
+                                            min-height: 0 !important;
+                                            height: auto !important;
+                                            display: block !important;
+                                            overflow: visible !important;
+                                            print-color-adjust: exact;
+                                            -webkit-print-color-adjust: exact;
+                                        }
+                                        .printable[data-document] .tiptap { overflow: visible !important; }
+                                        .printable[data-document] .page-break { break-after: page; }
+                                        .printable[data-document] .page-break::after { content: none; }
+                                    }`}
                                 </style>
                                 <div
                                     ref={setScrollContainer}

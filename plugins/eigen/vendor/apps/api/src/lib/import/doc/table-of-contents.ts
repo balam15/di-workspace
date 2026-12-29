@@ -29,6 +29,7 @@ export function tableOfContentsAttrs(reader: Reader, toc: OpenToc): Partial<TocA
     const leader = leads === false ? 'none' : defaults.leader;
     const attrs: Partial<TocAttrs> = {
         levels: toc.levels,
+        ...(toc.sourcePages?.length && { sourcePages: toc.sourcePages }),
         ...(toc.pageNumbers !== defaults.pageNumbers && { pageNumbers: toc.pageNumbers }),
         ...(leader !== defaults.leader && { leader }),
     };

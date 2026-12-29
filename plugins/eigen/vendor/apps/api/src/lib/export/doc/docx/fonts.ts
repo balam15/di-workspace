@@ -2,7 +2,7 @@
 // so Word draws the doc in Eigen's fonts. useFace records each face a run or a paragraph mark draws in.
 
 import * as fs from 'node:fs';
-import { EIGEN_FONTS } from '@workspace/lib/constants/fonts';
+import { EIGEN_FONTS, LOCAL_DOCUMENT_FONTS } from '@workspace/lib/constants/fonts';
 import { escapeXml } from '@workspace/lib/xml';
 import docxExcalifontRegular from '@workspace/ui/assets/fonts/excalifont/Excalifont-Regular.ttf' with { type: 'file' };
 import docxInterBold from '@workspace/ui/assets/fonts/inter/Inter-Bold-renamed.ttf' with { type: 'file' };
@@ -85,10 +85,13 @@ const FONT_ENTRIES = EIGEN_FONTS.map(({ name, category }) => {
 });
 
 // MS Gothic draws the checkbox glyphs.
-export function fontTableXml(checkboxes: boolean, embeds: Map<string, string>): string {
+export function fontTableXml(checkboxes: boolean, embeds: Map<string, string>, used: ReadonlyMap<string, Set<FontSlot>> = new Map()): string {
     const fonts = FONT_ENTRIES.map(
         ({ name, properties }) => `<w:font w:name="${escapeXml(name)}">${properties}${embeds.get(name) ?? ''}</w:font>`,
     );
+    // These are font references only. The institution supplies the licensed fonts on its clients/renderers.
+    for (const { name, category } of LOCAL_DOCUMENT_FONTS.filter((font) => used.has(font.name)))
+        fonts.push(`<w:font w:name="${escapeXml(name)}"><w:family w:val="${FONT_FAMILY[category]}"/><w:pitch w:val="${category === 'monospace' ? 'fixed' : 'variable'}"/></w:font>`);
     if (checkboxes)
         fonts.push(
             `<w:font w:name="${CHECKBOX_FONT}"><w:charset w:val="80"/><w:family w:val="modern"/><w:pitch w:val="fixed"/></w:font>`,
@@ -131,6 +134,9 @@ export function useFace(pkg: Package, run: RunProps, paragraphStyle: StyleId | u
     const paragraph = styleFace(pkg.styles, paragraphStyle ?? 'Normal');
     const family = run.font ?? character.font ?? paragraph.font ?? pkg.normal.font;
     const files = DOCX_FONT_FILES.get(family);
+    if (LOCAL_DOCUMENT_FONTS.some((font) => font.name === family)) {
+        pkg.faces.set(family, new Set<FontSlot>(['Regular']));
+    }
     if (files) {
         const bold = run.bold ?? character.bold !== paragraph.bold;
         const italic = run.italic ?? character.italic !== paragraph.italic;

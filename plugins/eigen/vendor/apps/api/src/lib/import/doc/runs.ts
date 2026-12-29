@@ -68,6 +68,7 @@ export type OpenToc = {
     leads?: boolean;
     node: JSONContent;
     saved: string[];
+    sourcePages?: { text: string; page: string }[];
     held: { cut: Item[]; whole: Item[] }[];
 };
 

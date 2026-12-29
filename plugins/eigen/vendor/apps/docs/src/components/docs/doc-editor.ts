@@ -67,6 +67,7 @@ import type { FootnoteOptions } from './extensions/footnote';
 import { Footnote } from './extensions/footnote';
 import { PageNumber } from './extensions/page-number';
 import { PositionedFigures } from './extensions/positioned-figure';
+import { DIScreenPagination } from './extensions/di-screen-pagination';
 import { STORY_EDIT, StoryDecorations, StoryFormatting } from './extensions/story';
 import { cellPosAt, EditorTable } from './extensions/table';
 import type { TableOfContentsOptions } from './extensions/table-of-contents';
@@ -345,6 +346,13 @@ export function docEditorOptions({
             TableWidthClamp.configure({ textColumnWidth, paperWidth, band }),
             noPageBreaksWhenPageless(pageless),
             PositionedFigures.configure({ page, band, note }),
+            ...(band || note ? [] : [DIScreenPagination.configure({ page, watchPage: (changed) => {
+                const map = yDoc.getMap(PAGE_ROOT);
+                const style = yDoc.getMap(STYLE_ROOT);
+                map.observe(changed);
+                style.observe(changed);
+                return () => { map.unobserve(changed); style.unobserve(changed); };
+            } })]),
             AtomMarks,
             ...extensions,
             ...(band ? [leave(target.onLeave)] : []),

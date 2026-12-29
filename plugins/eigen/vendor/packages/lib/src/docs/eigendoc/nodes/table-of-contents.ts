@@ -8,7 +8,7 @@ import type { CommandProps } from '@tiptap/core';
 import { canInsertNode, getChangedRanges, mergeAttributes, Node } from '@tiptap/core';
 import type { EditorState } from '@tiptap/pm/state';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
-import { EIGEN_FONT_NAMES, getFontFamily, readFontSize } from '../../../constants/fonts';
+import { DOCUMENT_FONT_NAMES, getFontFamily, readFontSize } from '../../../constants/fonts';
 import { isRecord, readIntIn } from '../../../core/guards';
 import { MAX_HEADING_LEVEL } from '../heading';
 
@@ -32,7 +32,22 @@ export const TOC_LEVEL_KEYS = ['level1', 'level2', 'level3', 'level4', 'level5',
 type TocLevelKey = (typeof TOC_LEVEL_KEYS)[number];
 
 // Every stored attribute. A level's look is an attribute of its own, so two peers who edit two levels both keep theirs.
-export type TocAttrs = TocLayout & { levels: number } & Record<TocLevelKey, TocLevelStyle | null>;
+export type TocSourcePage = { text: string; page: string };
+export type TocAttrs = TocLayout & { levels: number; sourcePages?: TocSourcePage[] } & Record<TocLevelKey, TocLevelStyle | null>;
+
+// Original Word page labels, not a page calculation for edited content. Bound and validate untrusted CRDT data.
+export function readTocSourcePages(value: unknown): TocSourcePage[] {
+    if (!Array.isArray(value)) return [];
+    const pages: TocSourcePage[] = [];
+    for (const entry of value.slice(0, 1000)) {
+        if (!isRecord(entry)) continue;
+        const { text, page } = entry;
+        if (typeof text === 'string' && text.length <= 1024 && text.trim() &&
+            typeof page === 'string' && /^(?:[1-9][0-9]{0,4}|[ivxlcdm]{1,12})$/i.test(page))
+            pages.push({ text: text.trim(), page });
+    }
+    return pages;
+}
 
 declare module '@tiptap/core' {
     interface Commands<ReturnType> {
@@ -61,7 +76,7 @@ export function readTocLevelStyle(value: unknown): TocLevelStyle | null {
     const { font, bold, italic } = value;
     const size = readFontSize(value['size']);
     const style: TocLevelStyle = {
-        ...(typeof font === 'string' && EIGEN_FONT_NAMES.includes(font) && { font }),
+        ...(typeof font === 'string' && DOCUMENT_FONT_NAMES.includes(font) && { font }),
         ...(size !== undefined && { size }),
         ...(typeof bold === 'boolean' && { bold }),
         ...(typeof italic === 'boolean' && { italic }),
@@ -146,6 +161,8 @@ export const TableOfContentsNode = Node.create({
     // Each attribute renders only apart from its default, so an untouched one's HTML stays as it was.
     addAttributes() {
         return {
+            // Not copied into exported HTML: these labels belong to the original imported revision only.
+            sourcePages: { default: null, rendered: false },
             levels: {
                 default: DEFAULT_TOC_LEVELS,
                 parseHTML: (element: HTMLElement) =>

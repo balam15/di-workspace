@@ -56,6 +56,9 @@ export async function DELETE(_req: Request, ctx: { params: Promise<{ id: string 
     if (activeAdmins <= 1) return NextResponse.json({ error: "At least one active Admin must remain." }, { status: 400 });
   }
 
+  if (target.source === "ldap") return NextResponse.json({error:"Deactivate LDAP accounts instead; directory login could recreate a deleted account."},{status:409});
+  const linked=await prisma.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects WHERE lower(owner)=lower(${target.username}) OR EXISTS(SELECT 1 FROM unnest(members) m WHERE lower(m)=lower(${target.username})) LIMIT 1`;
+  if(linked.length)return NextResponse.json({error:"Remove this user from project ownership/membership or deactivate instead."},{status:409});
   await prisma.user.delete({ where: { id } });
   return NextResponse.json({ ok: true });
 }

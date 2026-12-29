@@ -58,6 +58,7 @@ import { walkInline } from './runs';
 import type { DocxRunProps, ParaProps, Role } from './styles';
 import { mergePara, mergeRun, readParaProps, readRunProps, Styles } from './styles';
 import { entryLeads, tableOfContentsAttrs } from './table-of-contents';
+import { cachedTocReference } from './di-toc-reference';
 import { readTable } from './tables';
 
 // The elements that only wrap content, such as a content control's or a tracked insertion's: their children are read
@@ -400,6 +401,24 @@ function readParagraph(reader: Reader, p: XmlElement, scope: Scope): Item[] {
         const saved = text.includes('\t') ? text.slice(0, text.lastIndexOf('\t')) : text;
         if (!saved.trim() || saved.trim() === NO_TOC_ENTRIES) continue;
         toc.saved.push(saved);
+        // Import's display runs can normalize tabs; read actual Word TOC runs as a fallback.
+        const raw: string[] = [];
+        if (tocEntry && cuts.length === 1) {
+            const visit = (element: XmlElement): void => {
+                if (element.ns === W_NS) {
+                    if (element.local === 'pPr' || element.local === 'rPr' || element.local === 'del' || element.local === 'drawing' || element.local === 'pict') return;
+                    if (element.local === 't') { raw.push(xmlText(element)); return; }
+                    if (element.local === 'tab' || element.local === 'ptab') { raw.push('\t'); return; }
+                }
+                for (const child of xmlElements(element)) visit(child);
+            };
+            visit(p);
+        }
+        const reference = cachedTocReference(raw.join('')) ?? cachedTocReference(text);
+        if (reference) {
+            toc.sourcePages ??= [];
+            if (toc.sourcePages.length < 1000) toc.sourcePages.push(reference);
+        }
         toc.leads ??= entryLeads(mergePara(styled, direct));
     }
     // What the paragraph gives besides its own lines, such as its section break, which follows the result. A text box

@@ -14,11 +14,12 @@ export type NavigationState = {
   page: string; env: string; projectFilter: string; appFilter: string; platformFilter: string;
   osFilter: string; monitorFilter: string; statusFilter: string; sortKey: string; ascending: boolean;
   pg: number; reportType: ReportType; settingsTab: SettingsTab; workspaceProject: string; workspaceTab: string;
+  folderId: string; detailId: string; detailView: string; revision: string;
 };
 export const DEFAULT_NAVIGATION: NavigationState = {
   page: "dashboard", env: "", projectFilter: "", appFilter: "", platformFilter: "",
   osFilter: "", monitorFilter: "", statusFilter: "", sortKey: "", ascending: true,
-  pg: 1, reportType: "server", settingsTab: "reminder", workspaceProject: "", workspaceTab: "Overview",
+  pg: 1, reportType: "server", settingsTab: "reminder", workspaceProject: "", workspaceTab: "Overview", folderId: "", detailId: "", detailView: "", revision: "",
 };
 const slug = (value: string) => value.toLowerCase().replace(/ /g, "-");
 const isWorkspace = (page: string) => page === "projects" || page === "documents";
@@ -26,6 +27,23 @@ const isServerScope = (page: string) => ["dashboard", "server", "report"].includ
 const isInventory = (page: string) => ["server", "license", "ssl", "proxy"].includes(page);
 const safe = (s: string | null) => (s && s.length <= 256 && !/[\u0000-\u001f\u007f]/.test(s) ? s : "");
 const integer = (s: string | null) => s && /^\d{1,6}$/.test(s) ? Math.max(1, Number(s)) : 1;
+const detailPages = ["server", "license", "ssl", "proxy", "diagram", "wiki", "incidents", "tools", "users"];
+const documentTabs = ["Documents", "Knowledge Base", "Procurement"];
+export const EMPTY_DETAIL = { folderId: "", detailId: "", detailView: "", revision: "" };
+export type DetailLocation = typeof EMPTY_DETAIL;
+export function detailLocation(n: NavigationState): DetailLocation {
+  const workspace = isWorkspace(n.page) && !!n.workspaceProject && documentTabs.includes(n.workspaceTab);
+  const folderId = workspace ? safe(n.folderId) : "";
+  const detailId = workspace || detailPages.includes(n.page) ? safe(n.detailId) : "";
+  const detailView = detailId && workspace && ["file", "collaborate", "info", "history"].includes(n.detailView) ? n.detailView : detailId && workspace ? "file" : detailId && ["wiki","incidents"].includes(n.page) && n.detailView==="edit" && !n.revision ? "edit" : "";
+  const revision = detailId && ["wiki", "incidents"].includes(n.page) && /^\d{1,9}$/.test(n.revision) && Number(n.revision)>0 ? n.revision : "";
+  return {folderId, detailId, detailView, revision};
+}
+export function updateNavigation<K extends keyof NavigationState>(prev: NavigationState,key: K,value: NavigationState[K]): NavigationState {
+  if (Object.is(prev[key], value)) return prev;
+  const reset = key === "page" || key === "workspaceProject" || key === "workspaceTab";
+  return {...prev, ...(reset ? EMPTY_DETAIL : {}), [key]:value};
+}
 export function parseNavigation(search: string, isAdmin: boolean): NavigationState {
   const p = new URLSearchParams(search);
   const raw = p.get("page");
@@ -44,7 +62,7 @@ export function parseNavigation(search: string, isAdmin: boolean): NavigationSta
     n.workspaceProject = safe(p.get("workspace"));
     n.workspaceTab = WORKSPACE_TABS.find(t => slug(t) === p.get("tab")) || (page === "documents" ? "Documents" : "Overview");
   }
-  return n;
+  return {...n,...detailLocation({...n,folderId:safe(p.get("folder")),detailId:safe(p.get("id")),detailView:safe(p.get("view")),revision:safe(p.get("revision"))})};
 }
 export function navigationSearch(n: NavigationState): string {
   const p = new URLSearchParams();
@@ -59,6 +77,7 @@ export function navigationSearch(n: NavigationState): string {
   if (n.page === "report" && n.reportType !== "server") set("dataset", n.reportType);
   if (n.page === "settings") set("tab", n.settingsTab);
   if (isWorkspace(n.page) && n.workspaceProject) { set("workspace", n.workspaceProject); set("tab", slug(n.workspaceTab)); }
+  const d=detailLocation(n); set("folder",d.folderId); set("id",d.detailId); set("view",d.detailView); set("revision",d.revision);
   return `?${p.toString()}`;
 }
 // Menu and project/tab changes get a history entry; filter/sort changes update it in place.
@@ -66,5 +85,7 @@ export function historyAction(before: NavigationState, after: NavigationState): 
   if (before.page !== after.page) return "push";
   if (after.page === "settings" && before.settingsTab !== after.settingsTab) return "push";
   if (isWorkspace(after.page) && (before.workspaceProject !== after.workspaceProject || (after.workspaceProject && before.workspaceTab !== after.workspaceTab))) return "push";
+  const a=detailLocation(before), b=detailLocation(after);
+  if(a.folderId!==b.folderId||a.detailId!==b.detailId||a.detailView!==b.detailView||a.revision!==b.revision) return "push";
   return "replace";
 }

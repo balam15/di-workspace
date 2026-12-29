@@ -73,6 +73,7 @@ export {
     readTocLayout,
     readTocLevelStyle,
     readTocLevels,
+    readTocSourcePages,
     TableOfContentsNode,
     TOC_LEVEL_KEYS,
     TOC_PRESET_ATTRIBUTE,

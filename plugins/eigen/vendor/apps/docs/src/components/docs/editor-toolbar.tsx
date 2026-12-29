@@ -330,6 +330,7 @@ export const EditorToolbar = ({
                             <ToolbarSeparator />
 
                             <FontPicker
+                                documentFonts
                                 value={active.fontName}
                                 onChange={(f) => editor.chain().focus().setFontFamily(f).run()}
                                 onCloseAutoFocus={keepActiveEditorFocus}

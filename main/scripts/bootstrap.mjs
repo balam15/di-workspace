@@ -125,12 +125,25 @@ async function main() {
       project text NOT NULL, target_id text NOT NULL, object_key text NOT NULL UNIQUE, bucket text NOT NULL,
       endpoint text NOT NULL, sha256 text NOT NULL, size integer NOT NULL, width integer NOT NULL, height integer NOT NULL,
       expires_at timestamptz NOT NULL DEFAULT now()+interval '24 hours')`);
+    // Bounded, transient upload parts only. Permanent images continue to use S3.
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_knowledge_upload_parts (
+      username text NOT NULL, kind text NOT NULL CHECK(kind IN ('incident','wiki')),
+      project text NOT NULL, target_id text NOT NULL, image_id uuid NOT NULL,
+      sha256 text NOT NULL, total_size integer NOT NULL CHECK(total_size BETWEEN 1 AND 2097152),
+      part_no integer NOT NULL CHECK(part_no BETWEEN 0 AND 21),
+      data bytea NOT NULL CHECK(octet_length(data) BETWEEN 1 AND 98304),
+      expires_at timestamptz NOT NULL DEFAULT now()+interval '1 hour',
+      PRIMARY KEY(username,kind,project,target_id,image_id,sha256,part_no))`);
+    await tx.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS workspace_knowledge_upload_parts_exp_idx ON public.workspace_knowledge_upload_parts(expires_at)`);
+    await tx.$executeRawUnsafe(`DELETE FROM public.workspace_knowledge_upload_parts WHERE expires_at<=now()`);
     await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_knowledge_content (
       entry_id bigint NOT NULL REFERENCES public.workspace_knowledge(id), revision integer NOT NULL,
       object_key text NOT NULL UNIQUE,bucket text NOT NULL,endpoint text NOT NULL,sha256 text NOT NULL,size integer NOT NULL,
       image_ids text[] NOT NULL DEFAULT '{}',PRIMARY KEY(entry_id,revision))`);
     await tx.$executeRawUnsafe(`ALTER TABLE public.workspace_knowledge_content ADD COLUMN IF NOT EXISTS image_ids text[] NOT NULL DEFAULT '{}'`);
     await tx.$executeRawUnsafe(`ALTER TABLE public.workspace_knowledge ADD COLUMN IF NOT EXISTS search_vector tsvector`);
+    await tx.$executeRawUnsafe(`ALTER TABLE public.workspace_knowledge ADD COLUMN IF NOT EXISTS deleted_at timestamptz, ADD COLUMN IF NOT EXISTS deleted_by text`);
+    await tx.$executeRawUnsafe(`ALTER TABLE public.workspace_files ADD COLUMN IF NOT EXISTS deleted_at timestamptz, ADD COLUMN IF NOT EXISTS deleted_by text, ADD COLUMN IF NOT EXISTS deleted_name text`);
     await tx.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS workspace_knowledge_search_idx ON public.workspace_knowledge USING gin(search_vector)`);
     await ensureAdmin(tx);
     await importServers(tx);

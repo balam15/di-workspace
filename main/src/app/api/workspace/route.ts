@@ -23,9 +23,9 @@ export async function GET(req:Request){
   if(action==="directory") return NextResponse.json((await prisma.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects ORDER BY name`).map(r=>r.name));
   if(action==="projects") { const rows=await prisma.$queryRaw<ProjectProfile[]>`SELECT * FROM public.workspace_projects ORDER BY name`;return NextResponse.json(rows.filter(p=>canAccess(g.user.role,g.user.username,p.members)).map(p=>g.user.role==="Admin"?p:{...p,members:[]})); }
   await allowed(project,g.user);
-  if(action==="files")return NextResponse.json(await prisma.$queryRaw<WorkspaceFile[]>`SELECT * FROM public.workspace_files WHERE project=${project} ORDER BY kind DESC,name`);
+  if(action==="files")return NextResponse.json(await prisma.$queryRaw<WorkspaceFile[]>`SELECT * FROM public.workspace_files WHERE project=${project} AND deleted_at IS NULL ORDER BY kind DESC,name`);
   const id=q.get("id")||"";
-  const file=(await prisma.$queryRaw<WorkspaceFile[]>`SELECT * FROM public.workspace_files WHERE project=${project} AND id=${id} AND kind='file'`)[0];if(!file)throw new RequestError("File not found",404);
+  const file=(await prisma.$queryRaw<WorkspaceFile[]>`SELECT * FROM public.workspace_files WHERE project=${project} AND id=${id} AND kind='file' AND deleted_at IS NULL`)[0];if(!file)throw new RequestError("File not found",404);
   if(action==="versions")return NextResponse.json(await prisma.$queryRaw`SELECT version,size,owner,"createdAt" FROM public.workspace_versions WHERE id=${id} ORDER BY version DESC`);
   if(action!=="download"&&action!=="preview")return fail("Unknown action");
   const version=Number(q.get("version")||file.version);if(!Number.isInteger(version)||version<1)return fail("Invalid version");
@@ -64,6 +64,18 @@ export async function POST(req:Request){
   }
   const action=String(form.get("action")||"");const project=String(form.get("project")||"");
   if(!validProject(project))return fail("Invalid project name");
+  if(action==="delete-project"){
+   if(g.user.role!=="Admin")return fail("Only Admin can delete projects",403);
+   await prisma.$transaction(async tx=>{
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${"di-workspace:"+project},0))`;
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('di-workspace-project-directory',0))`;
+    const existing=await tx.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects WHERE name=${project} FOR UPDATE`;if(!existing.length)throw new RequestError("Project not found",404);
+    const refs=await tx.$queryRaw<{n:bigint}[]>`SELECT (SELECT count(*) FROM public.servers WHERE project=${project})+(SELECT count(*) FROM public.licenses WHERE project=${project})+(SELECT count(*) FROM public.ssl_certs WHERE project=${project})+(SELECT count(*) FROM public.proxies WHERE project=${project})+(SELECT count(*) FROM public.diagrams WHERE project=${project})+(SELECT count(*) FROM public.workspace_knowledge WHERE project=${project})+(SELECT count(*) FROM public.workspace_files WHERE project=${project} AND NOT (kind='folder' AND parent='' AND name IN ('Knowledge Base','Procurement'))) AS n`;
+    if(refs[0].n>0n)throw new RequestError("Project contains linked resources, documents or retained knowledge. Delete/move resources or contact the administrator; no cascade allowed.",409);
+    await tx.$executeRaw`DELETE FROM public.workspace_files WHERE project=${project} AND kind='folder' AND parent='' AND name IN ('Knowledge Base','Procurement')`;
+    await tx.$executeRaw`DELETE FROM public.workspace_projects WHERE name=${project}`;
+   });return NextResponse.json({ok:true});
+  }
   if(action==="profile"){
    const editorCreate=g.user.role!=="Admin";
    if(editorCreate && String(form.get("createOnly"))!=="yes")return fail("Only administrators can change existing project settings or membership",403);
@@ -76,7 +88,7 @@ export async function POST(req:Request){
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('di-workspace-project-directory',0))`;
     const duplicate=(await tx.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects WHERE lower(btrim(name))=lower(${project}) AND name<>${project}`)[0];
     if(duplicate)throw new RequestError(`Project already exists: ${duplicate.name}`,409);
-    if(editorCreate && (await tx.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects WHERE lower(btrim(name))=lower(${project})`).length)throw new RequestError("Project already exists. Only Admin may change its settings.",409);
+    if((editorCreate||String(form.get("createOnly"))==="yes") && (await tx.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects WHERE lower(btrim(name))=lower(${project})`).length)throw new RequestError("Project already exists. Only Admin may change its settings.",409);
     const written=await tx.$executeRaw`INSERT INTO public.workspace_projects(name,owner,description,status,progress,target,members) VALUES(${project},${owner},${description},${status},${progress},${target},ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(members)}::jsonb))) ON CONFLICT(name) DO UPDATE SET owner=EXCLUDED.owner,description=EXCLUDED.description,status=EXCLUDED.status,progress=EXCLUDED.progress,target=EXCLUDED.target,members=EXCLUDED.members WHERE ${!editorCreate}`;
     if(written!==1)throw new RequestError("Project already exists. Only Admin may change its settings.",409);
     for(const folder of SYSTEM_FOLDERS)await tx.$executeRaw`INSERT INTO public.workspace_files(id,project,parent,name,kind,owner) VALUES(${randomUUID()},${project},'',${folder},'folder','system') ON CONFLICT(project,parent,name) DO NOTHING`;
@@ -89,15 +101,22 @@ export async function POST(req:Request){
   const result=await prisma.$transaction(async tx=>{
    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${"di-workspace:"+project},0))`;
    const p=(await tx.$queryRaw<ProjectProfile[]>`SELECT * FROM public.workspace_projects WHERE name=${project}`)[0];if(!p||!canAccess(g.user.role,g.user.username,p.members))throw new RequestError("Project access revoked",403);
-   if(parent&&!(await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.workspace_files WHERE project=${project} AND id=${parent} AND kind='folder'`).length)throw new RequestError("Folder not found",404);
+   if(parent&&!(await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.workspace_files WHERE project=${project} AND id=${parent} AND kind='folder' AND deleted_at IS NULL`).length)throw new RequestError("Folder not found",404);
    const actor=g.user.username;
    if(action==="template") {if(parent&&!(await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.workspace_files WHERE project=${project} AND id=${parent} AND parent='' AND name='Procurement' AND kind='folder'`).length)throw new RequestError("Template is available at project root or in Procurement");for(const folder of PROJECT_FOLDERS)await tx.$executeRaw`INSERT INTO public.workspace_files(id,project,parent,name,kind,owner) VALUES(${randomUUID()},${project},${parent},${folder},'folder',${actor}) ON CONFLICT(project,parent,name) DO NOTHING`;return {ok:true};}
    if(action==="folder") {if(!validName(name))throw new RequestError("Invalid folder name");await tx.$executeRaw`INSERT INTO public.workspace_files(id,project,parent,name,kind,owner) VALUES(${randomUUID()},${project},${parent},${name},'folder',${actor})`;return {ok:true};}
-   if(action==="rename") {if(!validName(name))throw new RequestError("Invalid name");const file=(await tx.$queryRaw<WorkspaceFile[]>`SELECT * FROM public.workspace_files WHERE project=${project} AND id=${id}`)[0];if(!file)throw new RequestError("File not found",404);if(file.kind==="folder"&&!file.parent&&(SYSTEM_FOLDERS as readonly string[]).includes(file.name))throw new RequestError("System folder cannot be renamed");if(file.kind==="file"&&file.name.split('.').pop()!==name.split('.').pop())throw new RequestError("File extension cannot be changed");await tx.$executeRaw`UPDATE public.workspace_files SET name=${name},"updatedAt"=now() WHERE project=${project} AND id=${id}`;return {ok:true};}
+   if(action==="rename") {if(!validName(name))throw new RequestError("Invalid name");const file=(await tx.$queryRaw<WorkspaceFile[]>`SELECT * FROM public.workspace_files WHERE project=${project} AND id=${id} AND deleted_at IS NULL`)[0];if(!file)throw new RequestError("File not found",404);if(file.kind==="folder"&&!file.parent&&(SYSTEM_FOLDERS as readonly string[]).includes(file.name))throw new RequestError("System folder cannot be renamed");if(file.kind==="file"&&file.name.split('.').pop()!==name.split('.').pop())throw new RequestError("File extension cannot be changed");await tx.$executeRaw`UPDATE public.workspace_files SET name=${name},"updatedAt"=now() WHERE project=${project} AND id=${id} AND deleted_at IS NULL`;return {ok:true};}
+   if(action==="delete-file"){
+    const file=(await tx.$queryRaw<WorkspaceFile[]>`SELECT * FROM public.workspace_files WHERE project=${project} AND id=${id} AND parent=${parent} AND deleted_at IS NULL FOR UPDATE`)[0];if(!file)throw new RequestError("File not found",404);
+    if(file.kind==='folder'&&!file.parent&&(SYSTEM_FOLDERS as readonly string[]).includes(file.name))throw new RequestError("System folders cannot be deleted");
+    if(file.kind==='folder'&&(await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.workspace_files WHERE project=${project} AND parent=${id} AND deleted_at IS NULL LIMIT 1`).length)throw new RequestError("Folder is not empty",409);
+    if(file.version!==Number(form.get('version')))throw new RequestError("File changed; refresh before deleting",409);
+    await tx.$executeRaw`UPDATE public.workspace_files SET deleted_at=now(),deleted_by=${actor},deleted_name=name,name=${".deleted-"+id} WHERE project=${project} AND id=${id}`;return {ok:true};
+   }
    if(action!=="upload"&&action!=="save")throw new RequestError("Unknown action");
    const content=form.get("file");if(!(content instanceof File))throw new RequestError("Select a file",400);
    if(content.size>(action==="save"?MAX_FILE:MAX_UPLOAD_FILE))throw new RequestError(action==="save"?"Editor save limit is 10 MiB":"Maximum upload is 25 MiB per file",413);
-   const existing=action==="save"?(await tx.$queryRaw<WorkspaceFile[]>`SELECT * FROM public.workspace_files WHERE project=${project} AND id=${id} AND kind='file'`)[0]:null;
+   const existing=action==="save"?(await tx.$queryRaw<WorkspaceFile[]>`SELECT * FROM public.workspace_files WHERE project=${project} AND id=${id} AND kind='file' AND deleted_at IS NULL`)[0]:null;
    if(action==="save"&&(!existing||!(isEditableText(existing.name)||/\.(xlsx|docx)$/i.test(existing.name))))throw new RequestError("Editable document not found",404);
    if(existing&&existing.version!==Number(form.get("version")))throw new RequestError("Document changed in another session. Reopen it before saving.",409);
    const filename=existing?.name||content.name;if(!validName(filename))throw new RequestError("Invalid file name");

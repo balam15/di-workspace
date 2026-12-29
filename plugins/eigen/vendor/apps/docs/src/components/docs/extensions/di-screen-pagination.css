@@ -1,0 +1,31 @@
+/* The separator spans the paper, not the text column. It is never printed/exported. */
+.di-screen-page-gap {
+    position: relative;
+    display: block;
+    box-sizing: border-box;
+    padding: 0 !important;
+    margin-top: 0 !important;
+    margin-bottom: 0 !important;
+    pointer-events: none;
+    user-select: none;
+    clear: both;
+}
+.di-screen-page-stripe {
+    position: absolute;
+    left: 0;
+    right: 0;
+    background: var(--color-muted, #292929);
+    border-top: 1px solid #a1a1aa;
+    border-bottom: 1px solid #a1a1aa;
+    box-sizing: border-box;
+}
+@media print {
+    .di-screen-page-gap { display: none !important; }
+}
+
+/* Generated spacers inside TOC remain screen-local. Avoid showing the estimate in printed copies. */
+.di-screen-toc-gap { width: auto; }
+[data-pageless] [data-di-screen-page], [data-pageless] [data-di-toc-note] { display: none; }
+@media print {
+    [data-di-screen-page][data-di-source-page=""], [data-di-toc-note] { display: none !important; }
+}

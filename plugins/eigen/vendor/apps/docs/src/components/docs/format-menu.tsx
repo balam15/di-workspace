@@ -7,7 +7,7 @@ import type { Hotkey } from '@tanstack/react-hotkeys';
 import { formatForDisplay } from '@tanstack/react-hotkeys';
 import type { Editor } from '@tiptap/react';
 import { readHexColor } from '@workspace/lib/constants/colors';
-import { EIGEN_FONTS, getFontFamily } from '@workspace/lib/constants/fonts';
+import { DOCUMENT_FONTS, getFontFamily } from '@workspace/lib/constants/fonts';
 import type { BandEdge, FigureLayout } from '@workspace/lib/docs/eigendoc';
 import type { TextAlign } from '@workspace/lib/vector';
 import { TEXT_ALIGNS } from '@workspace/lib/vector';
@@ -247,7 +247,7 @@ export const FormatMenu = ({
                 <TypeOutline className="h-4 w-4" /> Font
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent>
-                {EIGEN_FONTS.map((font) => (
+                {DOCUMENT_FONTS.map((font) => (
                     <DropdownMenuItem
                         key={font.name}
                         onClick={() => editor.chain().focus().setFontFamily(font.name).run()}

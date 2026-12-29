@@ -12,10 +12,12 @@ tag=${1:?Image tag required}
 case "$(findmnt -n -o FSTYPE -T "$root")" in xfs|ext4|btrfs) ;; *) exit 1;; esac
 exec 9>"$root/.upgrade.lock"
 flock -n 9 || { echo 'Another Eigen upgrade is running'; exit 1; }
+
+podman() { command podman "$@" 9>&-; }
 scriptdir=$(cd "$(dirname "$0")" && pwd)
 podman pull "repo.maybank.co.id/docker-infra/di-workspace-eigen:$tag"
 if ! podman container exists "$name"; then
-  bash "$scriptdir/10-start-service-eigen.sh" "$tag"
+  bash "$scriptdir/10-start-service-eigen.sh" "$tag" 9>&-
   exit
 fi
 stamp=$(date +%Y%m%d-%H%M%S)-$$
@@ -32,7 +34,7 @@ if ! podman rename "$name" "$old"; then
   [[ $was_running != true ]] || podman start "$name"
   exit 1
 fi
-if bash "$scriptdir/10-start-service-eigen.sh" "$tag"; then
+if bash "$scriptdir/10-start-service-eigen.sh" "$tag" 9>&-; then
   # Keep stopped container and archive for explicit recovery. Never restore over newer edits.
   echo "Backup: $backup; previous stopped container: $old"
 else

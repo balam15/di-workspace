@@ -1,4 +1,8 @@
 "use client";
+import {ActionBar,ActionButton,SelectionBox,ActionDialog,saveBlob} from "@/components/ActionToolbar";
+import {duplicateRecord,sslDownloadPlan} from "@/lib/record-actions";
+import {makeZip,zipFilename} from "@/lib/bulk-download";
+import {DocumentFileIcon} from "@/components/DocumentFileIcon";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Icon } from "@/lib/icons";
@@ -46,19 +50,30 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   const [query, setQuery] = useState("");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [userSort, setUserSort] = useState({ key: "username", asc: true });
-  const [expanded, setExpanded] = useState("");
+  const expanded = ["server","license","ssl","proxy"].includes(page)?route.detailId:"";
+  const setExpanded = useCallback((id:string)=>setters.setDetail({detailId:id}),[setters]);
   const [alertFilter, setAlertFilter] = useState("All");
   const [alertLimit, setAlertLimit] = useState(4);
-  const [selectedDiagram, setSelectedDiagram] = useState("");
+  const selectedDiagram = page==="diagram"?route.detailId:"";
+  const setSelectedDiagram = useCallback((id:string)=>setters.setDetail({detailId:id}),[setters]);
   const [userEdit, setUserEdit] = useState("");
   const [testBusy, setTestBusy] = useState("");
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState("");
-  const [modal, setModal] = useState<{ kind: Kind; id?: string } | null>(null);
-  const [toolModal, setToolModal] = useState<{ id?: string } | null>(null);
+  const [modal, setModal] = useState<{ kind: Kind; id?: string; copy?:Rec } | null>(null);
+  const [selection,setSelection]=useState<Record<string,string[]>>({});
+  const [actionBusy,setActionBusy]=useState(false);
+  const detailTool=page==="tools"?tools.find(t=>t.id===route.detailId):undefined;
+  const detailUser=page==="users"?users.find(u=>u.id===route.detailId):undefined;
+  const actionDetail:{title:string;rows:[string,string][]}|null=detailTool?{title:detailTool.name,rows:[['Category',detailTool.category],['URL',detailTool.url]]}:detailUser?{title:detailUser.username,rows:[['Name',detailUser.name],['Role',detailUser.role],['Status',detailUser.status],['Source',detailUser.source||'local']]}:null;
+  const picked=(key:string)=>selection[key]||[];
+  function togglePick(key:string,id:string,checked:boolean){setSelection(old=>({...old,[key]:checked?[...new Set([...(old[key]||[]),id])]: (old[key]||[]).filter(x=>x!==id)}));}
+  function clearPick(key:string){setSelection(old=>({...old,[key]:[]}));}
+  const [toolModal, setToolModal] = useState<{ id?: string;copy?:ToolRec } | null>(null);
   const [toolLogo, setToolLogo] = useState("");
-  const [manageTools, setManageTools] = useState(false);
+  const [logoOpen,setLogoOpen]=useState(false);
+
   const [confirmState, setConfirmState] = useState<{ title: string; message?: string; confirmLabel?: string; danger?: boolean; resolve: (v: boolean) => void } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -107,11 +122,12 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
 
   // Back/forward restores URL state, not transient form or free-text search state.
   useEffect(() => {
-    const restore = () => { setQuery(""); setExpanded(""); setModal(null); setToolModal(null); setUserMenuOpen(false); setSidebarOpen(false); setManageTools(false); };
+    const restore = () => { setQuery(""); setModal(null); setToolModal(null); setUserMenuOpen(false); setSidebarOpen(false);  };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, []);
 
+  useEffect(()=>{if(!loaded||!navigationReady||!expanded)return;const f=requestAnimationFrame(()=>document.querySelector("tr.selectedrow")?.scrollIntoView({block:"nearest"}));return()=>cancelAnimationFrame(f);},[loaded,navigationReady,expanded,page]);
   // Close the profile menu on an outside click.
   useEffect(() => {
     if (!userMenuOpen) return;
@@ -169,7 +185,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
 
   // ---- navigation ----------------------------------------------------------
   const nav = useCallback((k: string, keep = false) => {
-    setPage(k); if(k==="projects"||k==="documents"){setWorkspaceProject("");setWorkspaceTab(k==="documents"?"Documents":"Overview");} setExpanded(""); setStatusFilter(""); setManageTools(false); setSortKey(""); setPg(1); setSidebarOpen(false);
+    setPage(k); if(k==="projects"||k==="documents"){setWorkspaceProject("");setWorkspaceTab(k==="documents"?"Documents":"Overview");} setExpanded(""); setStatusFilter("");  setSortKey(""); setPg(1); setSidebarOpen(false);
     if (!keep) setQuery("");
     if (!["dashboard", "server", "report"].includes(k)) { setOsFilter(""); setMonitorFilter(""); }
   }, []);
@@ -221,7 +237,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
       if(!res.ok)throw Error((await res.json().catch(()=>null))?.error||`HTTP ${res.status}`);const url=URL.createObjectURL(await res.blob());const a=document.createElement('a');a.href=url;a.download=`DI-Inventory-${k}.${format}`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('Export prepared');
     }catch(e){toast((e as Error).message);}finally{setExportBusy(false);}
   }
-  function ExportMenu(k:Kind){return <details className="export-menu"><summary aria-disabled={exportBusy}>{exportBusy?'Exporting…':'↓ Export'}</summary><div>{[['xlsx','Excel (.xlsx)'],['pdf','PDF (.pdf)'],['csv','CSV (.csv)']].map(([format,label])=><button key={format} disabled={exportBusy} onClick={e=>{e.currentTarget.closest('details')?.removeAttribute('open');void exportInventory(k,format);}}>{label}</button>)}</div></details>;}
+  function ExportMenu(k:Kind){return <details className="export-menu"><summary aria-disabled={exportBusy} aria-label="Export inventory" title="Export inventory"><svg viewBox="0 0 24 24" width="19" height="19" stroke="currentColor" fill="none" strokeWidth="1.7"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></summary><div>{[['xlsx','Excel (.xlsx)'],['pdf','PDF (.pdf)'],['csv','CSV (.csv)']].map(([format,label])=><button key={format} disabled={exportBusy} onClick={e=>{e.currentTarget.closest('details')?.removeAttribute('open');void exportInventory(k,format);}}><DocumentFileIcon name={"export."+format}/> {label}</button>)}</div></details>;}
   function exportCSV(k: Kind) {
     const rows = sortedRows(k, filtered(k));
     let keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
@@ -259,6 +275,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
 
   // ---- tools portal --------------------------------------------------------
   const openToolModal = (id?: string) => {
+    setLogoOpen(false);
     setToolLogo(id ? (tools.find((t) => t.id === id)?.logo || "") : "");
     setToolModal({ id });
   };
@@ -281,9 +298,8 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     try { await api.removeTool(t.id); setTools((p) => p.filter((x) => x.id !== t.id)); toast("Tool removed"); }
     catch (err) { toast(err instanceof Error ? err.message : "Remove failed"); }
   }
-  function onLogoFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const f = e.target.files?.[0];
-    e.target.value = "";
+  function onLogoFile(f?:File) {
+    setLogoOpen(false);
     if (!f) return;
     if (!/^image\//.test(f.type)) { toast("Please choose an image file (PNG, SVG, JPG…)."); return; }
     if (f.size > 512 * 1024) { toast("Logo is too large (max 512 KB)."); return; }
@@ -405,7 +421,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
             <div className="sub">{String(r.id)}{r.source ? " · " + String(r.source) : ""}</div>
           </div>
           {k === "server" && (
-            <button type="button" onClick={() => { const match = [...diagrams].find((x) => norm(x.app) === norm(r.app) && norm(x.project || "Unassigned") === norm((r.project as string) || "Unassigned")); setProjectFilter((r.project as string) || ""); setAppFilter((r.app as string) || ""); setPlatformFilter(""); setSelectedDiagram(match?.id || ""); nav("diagram"); if (!match) { setQuery(String(r.app || "")); toast("No linked diagram. Import a Draw.io file and set its application."); } }}>View architecture diagram →</button>
+            <button type="button" onClick={() => { const match = [...diagrams].find((x) => norm(x.app) === norm(r.app) && norm(x.project || "Unassigned") === norm((r.project as string) || "Unassigned")); setProjectFilter((r.project as string) || ""); setAppFilter((r.app as string) || ""); setPlatformFilter(""); nav("diagram"); setSelectedDiagram(match?.id || ""); if (!match) { setQuery(String(r.app || "")); toast("No linked diagram. Import a Draw.io file and set its application."); } }}>View architecture diagram →</button>
           )}
         </div>
         {k==="ssl" && <CertificateDetails row={r} canInspect={canEdit&&s3Ready&&!recordBusy} onInspect={()=>void inspectStored(r)}/>}
@@ -433,6 +449,9 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     );
   }
 
+  function copyRecord(k:Kind,r:Rec){setModal({kind:k,copy:duplicateRecord(k,r,approvalFields.map(([key])=>key))});}
+  async function deleteRecords(k:Kind,rows:Rec[]){if(actionBusy||!canEdit||!rows.length)return;if(!(await ask({title:'Delete records',message:`Delete ${rows.length} selected ${titles[k]} record(s)? Existing S3 objects are not purged.`,confirmLabel:'Delete',danger:true})))return;setActionBusy(true);let done=0;try{for(const r of rows){await api.remove(k,String(r.id));setData(prev=>({...prev,[k]:prev[k].filter(x=>x.id!==r.id)}));togglePick(k,String(r.id),false);done++;}toast(`${done} record(s) deleted`);}catch(e){toast(`${done}/${rows.length} deleted. ${(e as Error).message}`);}finally{setActionBusy(false);setExpanded('');}}
+  async function downloadSsl(r:Rec){if(actionBusy)return;setActionBusy(true);try{const entries:{name:string;data:ArrayBuffer}[]=[];for(const {scope,name} of sslDownloadPlan(r,isAdmin)){const res=await fetch(appPath(`/api/s3/download?id=${encodeURIComponent(String(r.id))}&scope=${scope}`),{cache:'no-store'});if(!res.ok)throw Error((await res.json().catch(()=>null))?.error||`HTTP ${res.status}`);entries.push({name,data:await res.arrayBuffer()});}if(!entries.length)throw Error('No accessible stored SSL files.');saveBlob(makeZip(entries),zipFilename(`${r.project||'Unassigned'}-${r.app||'SSL'}.zip`,new Set()));}catch(e){toast((e as Error).message);}finally{setActionBusy(false);}}
   function DataTable({ k, rows, preview }: { k: Kind; rows: Rec[]; preview: boolean }) {
     const c = cols(k, preview);
     return (
@@ -440,6 +459,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
         <table className={preview ? "preview" : ""}>
           <thead>
             <tr>
+              {!preview&&<th className="di-select-col"><SelectionBox label="Select all visible records" checked={rows.length>0&&rows.every(r=>picked(k).includes(String(r.id)))} onChange={v=>setSelection(old=>({...old,[k]:v?rows.map(r=>String(r.id)):[]}))}/></th>}
               {c.map(([key, label]) => (
                 <th key={key} aria-sort={!preview || page === "report" ? sortKey === key ? ascending ? "ascending" : "descending" : "none" : undefined}>
                   {!preview || page === "report" ? <button type="button" className="sort-heading" title={`Sort ${label} ${sortKey === key && ascending ? "descending" : "ascending"}`} onClick={() => sortCol(key)}>{label}<span aria-hidden="true">{sortKey === key ? ascending ? "↑" : "↓" : "↕"}</span></button> : label}
@@ -451,22 +471,17 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
           <tbody>
             {rows.map((r) => (
               <React.Fragment key={String(r.id)}>
-                <tr className={expanded === r.id ? "selectedrow" : ""}>
+                <tr className={expanded === r.id || (!preview&&picked(k).includes(String(r.id))) ? "selectedrow" : ""}>
+                  {!preview&&<td className="di-select-col"><SelectionBox label={`Select ${val(r.host||r.app||r.name)}`} checked={picked(k).includes(String(r.id))} onChange={v=>togglePick(k,String(r.id),v)}/></td>}
                   {c.map(([key]) => <td key={key}>{key === "monitoringTools" ? <MonitoringCell row={r} portal={tools} /> : <CellValue k={k} r={r} colKey={key} config={config} />}</td>)}
                   {!preview && (
                     <td>
-                      <button className="mini" aria-expanded={expanded === r.id} onClick={() => {
-                        const opening=expanded!==r.id;
-                        setExpanded(opening?String(r.id):"");
-                        if(opening&&k==="ssl"&&!r.certificateInfo&&(r.file_cert as {status?:string}|undefined)?.status==="Uploaded to S3")void inspectStored(r);
-                      }}>
-                        {expanded === r.id ? "▴ Close" : k === "ssl" ? "▾ Files / Details" : "▾ Details"}
-                      </button>
+                      <ActionButton icon="detail" label="View details" onClick={()=>{const opening=expanded!==r.id;setExpanded(opening?String(r.id):'');if(opening&&k==='ssl'&&!r.certificateInfo&&(r.file_cert as {status?:string}|undefined)?.status==='Uploaded to S3')void inspectStored(r);}}/>
                     </td>
                   )}
                 </tr>
                 {!preview && expanded === r.id && (
-                  <tr className="detailrow"><td colSpan={c.length + 1}>{inlineDetail(k, r)}</td></tr>
+                  <tr className="detailrow"><td colSpan={c.length + 2}>{inlineDetail(k, r)}</td></tr>
                 )}
               </React.Fragment>
             ))}
@@ -620,17 +635,19 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
 
   function ListPage({ k }: { k: Kind }) {
     const all = sortedRows(k,filtered(k));
-    const n = Math.max(1,Math.ceil(all.length/SIZE)), cur=Math.min(pg,n);
+    const n = Math.max(1,Math.ceil(all.length/SIZE)), detailIndex=expanded?all.findIndex(r=>String(r.id)===expanded):-1, cur=detailIndex>=0?Math.floor(detailIndex/SIZE)+1:Math.min(pg,n);
     const statusOpts=[...new Set(data[k].map(r=>stateOf(k,r,config)))].sort();
+    const chosen=all.slice((cur-1)*SIZE,cur*SIZE).filter(r=>picked(k).includes(String(r.id))),one=chosen.length===1?chosen[0]:undefined;
     return <>
       <Head title={titles[k]} description={descr[k]}/>
-      {ScopeBar(<>{ExportMenu(k)}<button className="primary" disabled={!canEdit} onClick={()=>setModal({kind:k})}>+ Add record</button></>)}
+      {ScopeBar(<>{ExportMenu(k)}<ActionBar count={chosen.length} onClear={()=>clearPick(k)}><ActionButton icon="add" label="Add record" disabled={!canEdit||actionBusy} onClick={()=>setModal({kind:k})}/><ActionButton icon="edit" label="Edit selected record" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&setModal({kind:k,id:String(one.id)})}/><ActionButton icon="duplicate" label="Duplicate as new draft" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&copyRecord(k,one)}/><ActionButton icon="detail" label="Show details" disabled={!one} onClick={()=>one&&setExpanded(String(one.id))}/>{k==='ssl'&&<ActionButton icon="download" label={isAdmin?'Download SSL ZIP (certificate, CSR and key)':'Download SSL ZIP (certificate and CSR only)'} disabled={!one||actionBusy} onClick={()=>one&&void downloadSsl(one)}/>}<ActionButton icon="delete" label="Delete selected records" danger disabled={!canEdit||!chosen.length||actionBusy} onClick={()=>void deleteRecords(k,chosen)}/></ActionBar></>)}
       {k === "license" && <div className="notice"><b>Owner</b> = accountable application/license owner. <b>PIC renewal</b> = person handling renewal.</div>}
       {k === "ssl" && <div className="notice">Add or edit a record to upload files. Certificate metadata is detected automatically. Open Files / Details to inspect existing stored certificates. {s3Ready ? "S3 configured." : "Enable S3 in Settings first."}</div>}
+      {expanded&&detailIndex<0&&<p className="notice" role="alert">Record unavailable in the current scope. <button onClick={()=>setExpanded("")}>Close detail</button></p>}
       <section className="panel">
         <div className="toolbar"><b>{titles[k]} records</b><select aria-label="Status filter" value={statusFilter} onChange={e=>{setStatusFilter(e.target.value);setPg(1);setExpanded("");}}><option value="">All statuses</option>{statusOpts.map(x=><option key={x}>{x}</option>)}</select><span className="sub">Click column headers to sort A–Z / Z–A</span><span className="count">{fmt(all.length)} matching records</span></div>
         {DataTable({k,rows:all.slice((cur-1)*SIZE,cur*SIZE),preview:false})}
-        <div className="pagination"><span>{all.length ? (cur-1)*SIZE+1 : 0}–{Math.min(cur*SIZE,all.length)} of {all.length}</span><button disabled={cur===1} onClick={()=>setPg(cur-1)}>‹ Prev</button><span>Page {cur} / {n}</span><button disabled={cur===n} onClick={()=>setPg(cur+1)}>Next ›</button></div>
+        <div className="pagination"><span>{all.length ? (cur-1)*SIZE+1 : 0}–{Math.min(cur*SIZE,all.length)} of {all.length}</span><button disabled={cur===1} onClick={()=>{setExpanded("");setPg(cur-1);}}>‹ Prev</button><span>Page {cur} / {n}</span><button disabled={cur===n} onClick={()=>{setExpanded("");setPg(cur+1);}}>Next ›</button></div>
       </section>
     </>;
   }
@@ -674,20 +691,13 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
       groups.get(key)!.push(t);
     });
     const open = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
+    const chosen=shown.filter(t=>picked("tools").includes(t.id)),one=chosen.length===1?chosen[0]:undefined;
     return (
       <>
         <Head title={titles.tools} description={descr.tools}
-          actions={canEdit ? (
-            <>
-              <button className={manageTools ? "primary" : ""} disabled={tools.length === 0} onClick={() => setManageTools((v) => !v)}>
-                {manageTools ? "✓ Done" : "⚙ Manage"}
-              </button>
-              <button className="primary" onClick={() => openToolModal()}>+ Add tool</button>
-            </>
-          ) : undefined} />
-        {canEdit && manageTools && <div className="notice">Manage mode: click <b>Edit</b> or <b>Remove</b> on a card. Click <b>Done</b> when finished.</div>}
+          actions={<ActionBar count={chosen.length} onClear={()=>clearPick('tools')}><ActionButton icon="add" label="Add tool" disabled={!canEdit||actionBusy} onClick={()=>openToolModal()}/><ActionButton icon="edit" label="Edit tool" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&openToolModal(one.id)}/><ActionButton icon="duplicate" label="Duplicate tool" disabled={!canEdit||!one||actionBusy} onClick={()=>{if(one){setToolLogo(one.logo);setToolModal({copy:one});}}}/><ActionButton icon="detail" label="Tool details" disabled={!one} onClick={()=>one&&setters.setDetail({detailId:one.id})}/><ActionButton icon="open" label="Open tool" disabled={!one} onClick={()=>one&&open(one.url)}/><ActionButton icon="delete" label="Delete selected tool" danger disabled={!canEdit||!one||actionBusy} onClick={()=>one&&void removeTool(one)}/></ActionBar>} />
         {tools.length === 0 ? (
-          <div className="empty">No tools yet.{canEdit ? " Click " : " Ask an editor to use "}<b>+ Add tool</b> to add one (logo, name &amp; link).</div>
+          <div className="empty">No tools yet.{canEdit ? " Click " : " Ask an editor to use "}<b>the add icon</b> to add one (logo, name &amp; link).</div>
         ) : shown.length === 0 ? (
           <div className="empty">No tools match “{query}”.</div>
         ) : (
@@ -696,9 +706,10 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
               <div className="panelhead"><h2>{cat}</h2><span className="count">{list.length} tool{list.length > 1 ? "s" : ""}</span></div>
               <div className="toolgrid">
                 {list.map((t) => (
-                  <div className={`toolcard ${canEdit && manageTools ? "managing" : ""}`} key={t.id}>
-                    <button className="toollaunch" title={canEdit && manageTools ? "Open Manage actions below" : t.url}
-                      onClick={() => (canEdit && manageTools ? openToolModal(t.id) : open(t.url))}>
+                  <div className="toolcard" key={t.id}>
+                    <SelectionBox label={`Select ${t.name}`} checked={picked("tools").includes(t.id)} onChange={v=>setSelection(old=>({...old,tools:v?[t.id]:[]}))}/>
+                    <button className="toollaunch" title={t.url}
+                      onClick={() => open(t.url)}>
                       <span className="toollogo">
                         {/manage\s*engine/i.test(t.name) ? <img src={appPath("/icons/manageengine.webp")} alt="ManageEngine"/> : t.logo
                           // eslint-disable-next-line @next/next/no-img-element
@@ -707,12 +718,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
                       </span>
                       <span className="toolname">{t.name}</span>
                     </button>
-                    {canEdit && manageTools && (
-                      <div className="toolmanage">
-                        <button className="mini" onClick={() => openToolModal(t.id)}>Edit</button>
-                        <button className="mini danger" onClick={() => removeTool(t)}>Remove</button>
-                      </div>
-                    )}
+
                   </div>
                 ))}
               </div>
@@ -883,6 +889,8 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
 
   function UsersView() {
     const rows = users.filter((u) => !query || Object.values(u).some((v) => String(v).toLowerCase().includes(query.toLowerCase()))).sort((a,b)=>compareValues(a[userSort.key as keyof UserRec],b[userSort.key as keyof UserRec],userSort.asc));
+    const one=rows.find(u=>picked("users").includes(u.id));
+    async function changeUserStatus(u:UserRec){const status=u.status==="Active"?"Inactive":"Active";if(!(await ask({title:status==="Inactive"?"Deactivate user":"Activate user",message:`${u.username}: ${status}?`,danger:status==="Inactive"})))return;try{const saved=await api.updateUser(u.id,{status});setUsers(p=>p.map(x=>x.id===u.id?saved:x));toast("User status updated");}catch(e){toast((e as Error).message);}}
     const userForm = (u: Partial<UserRec>, isNew: boolean) => (
       <form className="userform" onSubmit={async (e) => {
         e.preventDefault();
@@ -912,32 +920,29 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     );
     return (
       <>
-        <Head title="User Management" description="Role-based access control · local and directory accounts" actions={<button className="primary" disabled={!isAdmin} onClick={() => setUserEdit("new")}>+ Add user</button>} />
+        <Head title="User Management" description="Role-based access control · local and directory accounts" actions={<ActionBar count={one?1:0} onClear={()=>clearPick('users')}><ActionButton icon="add" label="Add user" disabled={!isAdmin} onClick={()=>setUserEdit('new')}/><ActionButton icon="edit" label="Edit user" disabled={!isAdmin||!one} onClick={()=>one&&setUserEdit(one.id)}/><ActionButton icon="detail" label="User details" disabled={!one} onClick={()=>one&&setters.setDetail({detailId:one.id})}/><ActionButton icon="lock" label={one?.status==='Inactive'?'Activate account':'Deactivate account'} disabled={!isAdmin||!one||one.id===user.id} onClick={()=>one&&void changeUserStatus(one)}/><ActionButton icon="delete" label="Delete local account" danger disabled={!isAdmin||!one||one.id===user.id||one.source==='ldap'} onClick={async()=>{if(one&&await ask({title:'Delete local user',message:`Delete ${one.username}?`,confirmLabel:'Delete',danger:true})){try{await api.removeUser(one.id);setUsers(p=>p.filter(x=>x.id!==one.id));clearPick('users');toast('User deleted');}catch(e){toast((e as Error).message);}}}}/></ActionBar>} />
         <div className="notice">Admin manages settings, users and inventory. Editor manages inventory and uploads. Viewer is read-only. Access is enforced by the server on every request.</div>
         <section className="panel">
           <div className="panelhead"><h2>User list · {rows.length}</h2></div>
           <div className="tablewrap">
             <table>
-              <thead><tr>{[["username","Username"],["name","Name"],["email","Email"],["role","Role"],["status","Status"],["source","Source"],["lastLogin","Last login"]].map(([key,label])=><th key={key} aria-sort={userSort.key===key ? userSort.asc ? "ascending" : "descending" : "none"}><button className="sort-heading" onClick={()=>setUserSort(old=>({key,asc:old.key===key ? !old.asc : true}))}>{label}<span>{userSort.key===key ? userSort.asc ? "↑" : "↓" : "↕"}</span></button></th>)}<th>Action</th></tr></thead>
+              <thead><tr><th className="di-select-col"/>{[["username","Username"],["name","Name"],["email","Email"],["role","Role"],["status","Status"],["source","Source"],["lastLogin","Last login"]].map(([key,label])=><th key={key} aria-sort={userSort.key===key ? userSort.asc ? "ascending" : "descending" : "none"}><button className="sort-heading" onClick={()=>setUserSort(old=>({key,asc:old.key===key ? !old.asc : true}))}>{label}<span>{userSort.key===key ? userSort.asc ? "↑" : "↓" : "↕"}</span></button></th>)}<th>Action</th></tr></thead>
               <tbody>
                 {rows.map((u) => (
                   <React.Fragment key={u.id}>
                     <tr>
-                      <td>{u.username}{u.id === user.id ? " (you)" : ""}</td><td>{u.name}</td><td>{u.email}</td><td><Pill value={u.role} /></td><td><Pill value={u.status} /></td>
+                      <td><SelectionBox label={`Select ${u.username}`} checked={one?.id===u.id} onChange={v=>setSelection(old=>({...old,users:v?[u.id]:[]}))}/></td><td>{u.username}{u.id === user.id ? " (you)" : ""}</td><td>{u.name}</td><td>{u.email}</td><td><Pill value={u.role} /></td><td><Pill value={u.status} /></td>
                       <td><Pill value={u.source === "ldap" ? "LDAP" : "Local"} /></td>
                       <td className="sub">{u.lastLogin ? new Date(u.lastLogin).toLocaleString() : "—"}</td>
-                      <td style={{ whiteSpace: "nowrap" }}>
-                        <button className="mini" disabled={!isAdmin} onClick={() => setUserEdit(u.id)}>Edit</button>{" "}
-                        <button className="mini" disabled={!isAdmin || u.id === user.id} onClick={async () => { if (await ask({ title: "Delete user", message: `Delete user "${u.username}"? This cannot be undone.`, confirmLabel: "Delete", danger: true })) { try { await api.removeUser(u.id); setUsers((p) => p.filter((x) => x.id !== u.id)); toast("User deleted"); } catch (err) { toast(err instanceof Error ? err.message : "Delete failed"); } } }}>Delete</button>
-                      </td>
+                      <td><ActionButton icon="edit" label="Edit user" disabled={!isAdmin} onClick={()=>setUserEdit(u.id)}/></td>
                     </tr>
-                    {userEdit === u.id && <tr className="detailrow"><td colSpan={8}>{userForm(u, false)}</td></tr>}
+
                   </React.Fragment>
                 ))}
               </tbody>
             </table>
           </div>
-          {userEdit === "new" && userForm({}, true)}
+          {userEdit&&<div className="overlay" style={{justifyContent:"center",alignItems:"center"}}><section className="di-action-dialog" role="dialog" aria-modal="true" aria-label="User form"><header><h2>{userEdit==="new"?"Add user":"Edit user"}</h2><ActionButton icon="close" label="Close" onClick={()=>setUserEdit("")}/></header><div className="di-dialog-body">{userForm(users.find(u=>u.id===userEdit)||{},userEdit==="new")}</div></section></div>}
         </section>
         <section className="panel" style={{ marginTop: 10 }}>
           <div className="panelhead"><h2>Role permission matrix</h2></div>
@@ -959,10 +964,10 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     if (!modal) return null;
     const k = modal.kind;
     const existing = modal.id ? data[k].find((r) => r.id === modal.id) : undefined;
-    const r: Rec = existing || { project:projectFilter||"Unassigned", app:appFilter||"", platform:platformFilter||"", env: env || "", status: "Unverified", update: "Not reviewed", cert: "Unverified", key: "Unverified", csr: "Unverified", enabled: "Unknown" };
+    const r: Rec = existing || modal.copy || { project:projectFilter||"Unassigned", app:appFilter||"", platform:platformFilter||"", env: env || "", status: "Unverified", update: "Not reviewed", cert: "Unverified", key: "Unverified", csr: "Unverified", enabled: "Unknown" };
     return (
-      <div className="overlay" onClick={(e) => { if (!recordBusy&&(e.target as HTMLElement).classList.contains("overlay")) setModal(null); }}>
-        <div key={`${k}-${modal.id||"new"}`} className="drawer" role="dialog" aria-modal="true" aria-label="Record details">
+      <div className="overlay di-record-overlay" onClick={(e) => { if (!recordBusy&&(e.target as HTMLElement).classList.contains("overlay")) setModal(null); }}>
+        <div key={`${k}-${modal.id||"new"}`} className="drawer di-record-drawer" role="dialog" aria-modal="true" aria-label="Record details">
           <div className="drawerhead">
             <div><h2>{existing ? "Record details" : "Add record"} · {titles[k]}</h2><p>{existing?.id ? String(existing.id) : "New record"}</p></div>
             <button disabled={recordBusy} onClick={() => setModal(null)} aria-label="Close">✕</button>
@@ -1045,8 +1050,8 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
             <>
               {page === "dashboard" && Dashboard()}
               {page === "actions" && <><Head title="Action Center" description="Recorded lifecycle alerts and inventory quality"/>{ScopeBar()}{AlertPanel()}{CoveragePanel(filtered("server",false))}</>}
-              {(page === "projects" || page === "documents") && <Workspace key={page} projectNames={projectNames} onDirectoryChange={refreshProjects} tools={tools} data={data} diagrams={diagrams} isAdmin={isAdmin} canEdit={canEdit} mode={page} query={query} initialProject={workspaceProject} onProject={setWorkspaceProject} activeTab={workspaceTab} onTab={setWorkspaceTab} onNavigate={(destination,project)=>{clearFilters();nav(destination,true);setProjectFilter(project);}}/>}
-              {(page === "incidents" || page === "wiki") && <KnowledgeCenter key={page} mode={page === "incidents" ? "incident" : "wiki"} canEdit={canEdit} query={query} projects={projectNames}/>}
+              {(page === "projects" || page === "documents") && <Workspace key={page} projectNames={projectNames} onDirectoryChange={refreshProjects} tools={tools} data={data} diagrams={diagrams} isAdmin={isAdmin} canEdit={canEdit} mode={page} query={query} initialProject={workspaceProject} onProject={setWorkspaceProject} activeTab={workspaceTab} onTab={setWorkspaceTab} location={route} onLocation={setters.setDetail} onNavigate={(destination,project)=>{clearFilters();nav(destination,true);setProjectFilter(project);}}/>}
+              {(page === "incidents" || page === "wiki") && <KnowledgeCenter key={page} mode={page === "incidents" ? "incident" : "wiki"} canEdit={canEdit} query={query} projects={projectNames} location={route} onLocation={setters.setDetail}/>}
               {page === "report" && Report()}
               {page === "settings" && SettingsView()}
               {page === "users" && UsersView()}
@@ -1066,13 +1071,14 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
         </main>
       </div>
       {Drawer()}
+      {actionDetail&&<ActionDialog title={actionDetail.title} onClose={()=>setters.setDetail({detailId:""})}>{actionDetail.rows.map(([k,v])=><p key={k}><b>{k}</b><br/>{v}</p>)}</ActionDialog>}
       {toolModal && (() => {
-        const t = toolModal.id ? tools.find((x) => x.id === toolModal.id) : undefined;
+        const t = toolModal.id ? tools.find((x) => x.id === toolModal.id) : toolModal.copy?{...toolModal.copy,name:toolModal.copy.name+" - Copy"}:undefined;
         return (
           <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) { setToolModal(null); setToolLogo(""); } }}>
             <form className="drawer" role="dialog" aria-modal="true" onSubmit={saveTool}>
               <div className="drawerhead">
-                <h2>{t ? "Edit tool" : "Add tool"}</h2>
+                <h2>{toolModal.id ? "Edit tool" : "Add tool"}</h2>
                 <button type="button" onClick={() => { setToolModal(null); setToolLogo(""); }}>✕</button>
               </div>
               <div className="toolpreview">
@@ -1083,9 +1089,9 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
                     : <span className="toolinitial">LOGO</span>}
                 </span>
                 <div className="logocontrols">
-                  <input id="toollogofile" type="file" accept="image/*" hidden onChange={onLogoFile} />
-                  <button type="button" onClick={() => document.getElementById("toollogofile")?.click()}>Upload logo…</button>
-                  {toolLogo && <button type="button" className="mini" onClick={() => setToolLogo("")}>Remove logo</button>}
+                  <ActionButton icon="upload" label="Upload logo" onClick={()=>setLogoOpen(true)}/>
+                  {toolLogo&&<ActionButton icon="delete" label="Remove logo" onClick={()=>setToolLogo("")}/>}
+                  {logoOpen&&<ActionDialog title="Upload tool logo" onClose={()=>setLogoOpen(false)}><div className="di-upload-target" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();onLogoFile(e.dataTransfer.files[0]);}}><div><ActionButton icon="upload" label="Choose logo" onClick={()=>document.getElementById('toollogofile')?.click()}/><p>Drop a logo here or choose a file.</p><input id="toollogofile" type="file" accept="image/*" hidden onChange={e=>onLogoFile(e.currentTarget.files?.[0])}/></div></div></ActionDialog>}
                   <div className="sub">PNG, SVG or JPG · max 512 KB</div>
                 </div>
               </div>
@@ -1096,7 +1102,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
               </div>
               <div className="drawerfoot">
                 <button type="button" onClick={() => { setToolModal(null); setToolLogo(""); }}>Cancel</button>
-                <button type="submit" className="primary">{t ? "Save tool" : "Add tool"}</button>
+                <button type="submit" className="primary">{toolModal.id ? "Save tool" : "Add tool"}</button>
               </div>
             </form>
           </div>

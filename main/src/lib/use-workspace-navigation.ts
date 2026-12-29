@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState, useRef, type Dispatch, type SetStateAction } from "react";
 import { appPath } from "@/lib/paths";
-import { DEFAULT_NAVIGATION, parseNavigation, navigationSearch, historyAction, type NavigationState } from "@/lib/workspace-navigation";
+import { DEFAULT_NAVIGATION, parseNavigation, navigationSearch, historyAction, updateNavigation, detailLocation, type DetailLocation, type NavigationState } from "@/lib/workspace-navigation";
 
 export function useWorkspaceNavigation(isAdmin: boolean) {
   const [route, setRoute] = useState<NavigationState>(() => ({ ...DEFAULT_NAVIGATION }));
@@ -12,10 +12,11 @@ export function useWorkspaceNavigation(isAdmin: boolean) {
     function field<K extends keyof NavigationState>(key: K): Dispatch<SetStateAction<NavigationState[K]>> {
       return value => setRoute(prev => {
         const next = typeof value === "function" ? (value as (old: NavigationState[K]) => NavigationState[K])(prev[key]) : value;
-        return Object.is(next, prev[key]) ? prev : { ...prev, [key]: next };
+        return updateNavigation(prev,key,next);
       });
     }
     return {
+      setDetail: (patch: Partial<DetailLocation>) => setRoute(prev => ({...prev,...detailLocation({...prev,...patch})})),
       setPage: field("page"), setEnv: field("env"), setProjectFilter: field("projectFilter"), setAppFilter: field("appFilter"),
       setPlatformFilter: field("platformFilter"), setOsFilter: field("osFilter"), setMonitorFilter: field("monitorFilter"),
       setStatusFilter: field("statusFilter"), setSortKey: field("sortKey"), setAscending: field("ascending"), setPg: field("pg"),
@@ -40,13 +41,14 @@ export function useWorkspaceNavigation(isAdmin: boolean) {
     if (window.location.pathname !== base && window.location.pathname !== `${base}/`) return;
     const target = navigationSearch(route);
     const action = restoring.current || !last.current ? "replace" : historyAction(last.current, route);
+    const hash = action === "replace" ? window.location.hash : "";
     restoring.current = false;
     last.current = route;
     if (window.location.search === target) return;
     // Native History API works with Next.js App Router on the existing authenticated page.
     // Query-only navigation avoids a server reload, new Nginx routes or unmounting the shell.
     if (action === "push") window.history.pushState(null, "", `${base}${target}`);
-    else window.history.replaceState(null, "", `${base}${target}`);
+    else window.history.replaceState(null, "", `${base}${target}${hash}`);
   }, [ready, route]);
   return { route, setters, ready };
 }

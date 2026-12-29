@@ -5,7 +5,7 @@
 import type { JSONContent } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { Slice } from '@tiptap/pm/model';
-import { bundledFontOfStack, DOCUMENT_FONT_SIZE, getFontFamily } from '@workspace/lib/constants/fonts';
+import { documentFontOfStack, DOCUMENT_FONT_SIZE, getFontFamily } from '@workspace/lib/constants/fonts';
 import type { PageSetup } from '@workspace/lib/docs/eigendoc';
 import {
     FOOTNOTE_SELECTOR,
@@ -70,7 +70,7 @@ export function cleanPastedHTML(
     const pmCopy = doc.querySelector('[data-pm-slice]') !== null;
     for (const el of doc.querySelectorAll<HTMLElement>('[style]')) {
         // The Normal's font needs no mark; any other, Inter in a Times doc too, keeps one.
-        const font = bundledFontOfStack(el.style.fontFamily);
+        const font = documentFontOfStack(el.style.fontFamily);
         el.style.fontFamily = font && font !== normalFont ? getFontFamily(font) : '';
         // A run's line-height goes with its font: the font mark writes it again when it draws.
         el.style.lineHeight = '';

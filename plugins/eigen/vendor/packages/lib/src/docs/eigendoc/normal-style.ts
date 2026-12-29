@@ -6,7 +6,7 @@ import { isHexColor } from '../../constants/colors';
 import {
     DOCUMENT_FONT,
     DOCUMENT_FONT_SIZE,
-    EIGEN_FONT_NAMES,
+    DOCUMENT_FONT_NAMES,
     fontLineHeight,
     getFontFamily,
     readFontSize,
@@ -44,7 +44,7 @@ export function readNormalStyle(record: Record<string, unknown>): NormalStyle {
     const { font, color } = record;
     const { lineSpacing, spaceBefore, spaceAfter } = readParagraphFormat(record);
     return {
-        font: typeof font === 'string' && EIGEN_FONT_NAMES.includes(font) ? font : DEFAULT_NORMAL_STYLE.font,
+        font: typeof font === 'string' && DOCUMENT_FONT_NAMES.includes(font) ? font : DEFAULT_NORMAL_STYLE.font,
         size: readFontSize(record['size']) ?? DEFAULT_NORMAL_STYLE.size,
         lineSpacing: lineSpacing ?? DEFAULT_NORMAL_STYLE.lineSpacing,
         spaceBefore: spaceBefore ?? DEFAULT_NORMAL_STYLE.spaceBefore,

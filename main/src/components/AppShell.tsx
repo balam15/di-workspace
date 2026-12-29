@@ -673,8 +673,9 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     const expiry = risk("license").length + risk("ssl").length;
     const scope = [env || "All environments", projectFilter || "All projects", appFilter || "All applications", platformFilter || "All platforms", osFilter && `OS: ${osFilter}`, monitorFilter && `Monitoring: ${monitorFilter}`, query && `Search: ${query}`].filter(Boolean).join(" · ");
     // Detail register defaults to grouping by project (A–Z) so same-project rows
-    // sit together; an explicit column sort from the table headers still wins.
-    const dataset = sortKey ? sortedRows(reportType,filtered(reportType)) : filtered(reportType).slice().sort((a,b)=>compareValues(projectName(a),projectName(b),true));
+    // sit together; within a project, servers are ordered by node IP (numeric,
+    // blanks last). An explicit column sort from the table headers still wins.
+    const dataset = sortKey ? sortedRows(reportType,filtered(reportType)) : filtered(reportType).slice().sort((a,b)=>compareValues(projectName(a),projectName(b),true)||(reportType==="server"?compareValues(a.ip,b.ip,true):0));
     // Detail register columns: for servers, show the node IP right after the hostname.
     const detailCols = (() => {
       const base = cols(reportType, true);

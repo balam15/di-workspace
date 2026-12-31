@@ -255,7 +255,8 @@ export function cols(k: Kind, preview = false): [string, string][] {
   c = [...baseCols[k]];
   c.unshift(["project", "Project"]);
   if (k === "proxy") c.splice(1, 0, ["app", "Application"]);
-  if (!c.some((x) => x[0] === "platform")) c.splice(c.findIndex((x) => x[0] === "env") + 1, 0, ["platform", "Platform"]);
+  if (k === "proxy") c.splice(c.findIndex((x) => x[0] === "env") + 1, 0, ["type", "Type"]);
+  else if (!c.some((x) => x[0] === "platform")) c.splice(c.findIndex((x) => x[0] === "env") + 1, 0, ["platform", "Platform"]);
   if (k === "license") {
     c.splice(c.findIndex((x) => x[0] === "expiry"), 0, ["fppb", "FPPB"]);
     c.push(["approval", "Approval"]);

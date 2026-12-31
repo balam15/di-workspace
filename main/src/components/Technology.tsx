@@ -19,9 +19,16 @@ export function TechnologyLabel({ value, kind, size = 16 }: { value: unknown; ki
   return <span className="technology-label" title={text}><TechnologyLogo value={value} kind={kind} size={size} /><span className="technology-text">{text}</span></span>;
 }
 export type SummaryField = "os" | "platform" | "virtualization" | "project";
-export function TechnologySummary({ rows, onSelect, selected, report = false, onViewAll }: { rows: Rec[]; onSelect?: (field: SummaryField, label: string) => void; selected?: Partial<Record<SummaryField, string>>; report?: boolean; onViewAll?: () => void }) {
+function proxyAppGroups(rows: Rec[]): [string, number][] {
+  const m = new Map<string, number>();
+  for (const r of rows) { const a = String(r.app || "").trim() || "Unknown"; m.set(a, (m.get(a) || 0) + 1); }
+  return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+export function TechnologySummary({ rows, onSelect, selected, report = false, onViewAll, proxyRows, onProxyApp, selectedProxyApp }: { rows: Rec[]; onSelect?: (field: SummaryField, label: string) => void; selected?: Partial<Record<SummaryField, string>>; report?: boolean; onViewAll?: () => void; proxyRows?: Rec[]; onProxyApp?: (app: string) => void; selectedProxyApp?: string }) {
   const fields = ["os", "platform", "virtualization", "project"] as const;
-  return <div className={`technology-summary technology-summary-three technology-summary-four ${report ? "report-distributions" : "dashboard-distributions"}`}>{fields.map(field => {
+  const proxy = !!proxyRows;
+  const proxyGroups = proxy ? proxyAppGroups(proxyRows!) : [];
+  return <div className={`technology-summary technology-summary-three ${proxy ? "technology-summary-five" : "technology-summary-four"} ${report ? "report-distributions" : "dashboard-distributions"}`}>{[...fields.map(field => {
     const kind = field === "os" ? "os" : "platform";
     const isProject = field === "project";
     const groups = isProject ? projectGroups(rows) : field === "platform" ? platformGroups(rows) : technologyGroups(rows, kind, field);
@@ -40,5 +47,15 @@ export function TechnologySummary({ rows, onSelect, selected, report = false, on
         </>}
       </div>
     </section>;
-  })}</div>;
+  }), proxy && <section className="panel technology-panel" key="proxy">
+      <div className="panelhead"><h2>Proxy MBB</h2><span className="sub">{fmt(proxyGroups.length)} applications · {fmt(proxyRows!.length)} connections</span></div>
+      <div className="technology-breakdown">
+        {!proxyGroups.length ? <div className="empty">No data</div> : proxyGroups.map(([label, n]) => {
+          const active = selectedProxyApp === label;
+          const content = <><span className="technology-label" title={label}><span className="technology-text">{label}</span></span>
+            <svg className="distribution-bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="6" rx="2" fill="#e7ebef"/><rect width={n / Math.max(1, proxyRows!.length) * 100} height="6" rx="2" fill={active ? "#947000" : "#b8a04d"}/></svg><b className="num">{fmt(n)}</b></>;
+          return onProxyApp ? <button type="button" key={label} className={`technology-row summary-filter ${active ? "active-filter" : ""}`} aria-pressed={active} title={`View ${label} proxy connections (${n})`} onClick={()=>onProxyApp(label)}>{content}</button> : <div className="technology-row" key={label}>{content}</div>;
+        })}
+      </div>
+    </section>]}</div>;
 }

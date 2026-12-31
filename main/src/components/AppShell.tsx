@@ -660,7 +660,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
           <Stat k="ssl" label="SSL records" n={filtered("ssl").length} sub={`${s.Expired || 0} expired · ${s.Unknown || 0} unknown`} onClick={() => nav("ssl")} />
           <Stat k="proxy" label="Proxy mappings" n={p.length} sub="Connectivity not live-verified" onClick={() => nav("proxy")} />
         </div>
-        <TechnologySummary rows={a} onSelect={selectSummary} selected={{os:osFilter,platform:platformFilter,virtualization:serverTypeFilter,project:projectFilter}} />
+        <TechnologySummary rows={a} onSelect={selectSummary} selected={{os:osFilter,platform:platformFilter,virtualization:serverTypeFilter,project:projectFilter}} proxyRows={p} onProxyApp={app=>{nav("proxy",true);setAppFilter(app);}} selectedProxyApp={appFilter} />
         <div className="notice"><b>Inventory snapshot:</b> Click any OS, runtime or project above to open the filtered server list. Alerts are based on recorded expiry dates, not live validation.</div>
         <div className="dashboard-priority">{AlertPanel()}{CoveragePanel(a)}</div>
         <div className="panels dashboard-preview-grid">{PanelPreview({k:"license",rows:priority("license")})}{PanelPreview({k:"server",rows:sortedRows("server",a)})}</div>

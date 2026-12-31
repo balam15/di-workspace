@@ -1,8 +1,9 @@
 export const PROJECT_FOLDERS = ["00_Assessment","01_Materi ITSC","02_Approval Prinsip","03_RFP","04_BR","05_Evaluasi Teknis","06_Final Scoring","07_BA Nego","08_Business Case","09_Materi BOD Meeting","10_Approval BOD","11_FPPB PR PO","12_Kontrak","13_Dokumen Implementasi","14_BA Implementasi","15_Training","16_Materi EAF","17_Materi Kick Off","18_reFPPB","19_Reklas","20_Renewal"] as const;
-export const PROJECT_STATES = ["Not assessed","Planning","In progress","On hold","Completed"] as const;
-export type ProjectProfile = { name:string; owner:string; description:string; status:string; progress:number|null; target:string; members:string[] };
-export type WorkspaceFile = {id:string; project:string; parent:string; name:string; kind:"folder"|"file"; size:number; version:number; updatedAt:string; owner:string};
-export type FileVersion = {version:number; size:number; createdAt:string; owner:string};
+export const PROJECT_STATES = ["Not assessed","Planning","In progress","Operational","On hold","Completed"] as const;
+export const PROJECT_TYPES = ["Implementation","BAU","Migration","Enhancement"] as const;
+export type ProjectProfile = { name:string; owner:string; description:string; status:string; progress:number|null; target:string; members:string[]; pic?:string[]; project_type?:string; start_date?:string; owner_display?:string; pic_display?:string[] };
+export type WorkspaceFile = {id:string; project:string; parent:string; name:string; kind:"folder"|"file"; size:number; version:number; updatedAt:string; owner:string; owner_display?:string};
+export type FileVersion = {version:number; size:number; createdAt:string; owner:string; owner_display?:string};
 export const MAX_FILE = 10*1024*1024; // browser editor limit
 export const MAX_UPLOAD_FILE = 25*1024*1024; // document storage limit, below Nginx 32m
 export const MAX_BULK_FILES = 50;

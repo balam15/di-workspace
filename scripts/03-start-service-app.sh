@@ -10,7 +10,16 @@ ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
 [[ ${#ADMIN_PASSWORD} -ge 14 && "$ADMIN_PASSWORD" != REPLACE* ]] || fail 'Set unique initial admin password (14+ characters)'
 export DATABASE_URL="postgresql://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/$DB_NAME?schema=public"
 export APP_SECRET ADMIN_PASSWORD
+# DI Workspace approved corporate CA trust (Office HTTPS)
+office_ca=/data/di-workspace-trust/repo-ca.pem
+office_tls_args=()
+if [[ -s "$office_ca" ]]; then
+  office_tls_args=(-v "$office_ca:/run/di-workspace-office-ca.pem:ro,z" -e NODE_EXTRA_CA_CERTS=/run/di-workspace-office-ca.pem)
+else
+  echo '[WARNING] Approved Office CA not provisioned on this host' >&2
+fi
 replace_container "$APP_NAME" "$APP_IMAGE:$tag" "http://127.0.0.1:$APP_PORT/di-inventory/api/health/ready" \
+  "${office_tls_args[@]}" \
   -e DATABASE_URL -e APP_SECRET -e ADMIN_PASSWORD -e ADMIN_USERNAME=admin \
   -e COOKIE_SECURE=true -e DRAWIO_URL=https://repo.maybank.co.id/di-drawio \
   -e ALLOW_DEMO_RESEED=false -e IMPORT_MASTER=false \

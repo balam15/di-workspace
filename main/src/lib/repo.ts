@@ -1,4 +1,4 @@
-import { allocateContainerNetworks } from "@/lib/container-network";
+import { allocateContainerNetworks, containerRuntime } from "@/lib/container-network";
 import { canonicalProject, ProjectError } from "@/lib/project-directory";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
@@ -12,6 +12,17 @@ function s(v: unknown): string | null {
   if (v === undefined || v === null) return null;
   const t = String(v);
   return t.length ? t : null;
+}
+
+/** Compatibility for older clients until the JSON migration has completed. */
+function mergeLegacyPlatform(data: Rec): Rec {
+  const product=String(data.appPlatform ?? "").trim();
+  const platform=String(data.platform ?? "").trim();
+  if(product && !/^(?:unknown|tbc|n\/a|-)$/i.test(product) && !platform.split("|").some(part=>part.trim().toLowerCase()===product.toLowerCase())) {
+    data.platform=[product,platform].filter(Boolean).join(" | ");
+  }
+  delete data.appPlatform;
+  return data;
 }
 
 /** Columns we promote out of the JSON blob for each kind (for indexing/clarity). */
@@ -39,7 +50,7 @@ export function isKind(x: string): x is Kind {
 
 export async function list(kind: Kind): Promise<Rec[]> {
   const rows = await delegate(kind).findMany({ orderBy: { id: "asc" } });
-  return rows.map((row: { data: Rec }) => row.data);
+  return rows.map((row: { data: Rec }) => kind === "servers" ? mergeLegacyPlatform({...row.data}) : row.data);
 }
 
 export async function create(kind: Kind, rec: Rec): Promise<Rec> {
@@ -47,6 +58,7 @@ export async function create(kind: Kind, rec: Rec): Promise<Rec> {
   const id = rec.id && String(rec.id).length ? String(rec.id) : `${prefix}-${crypto.randomUUID()}`;
   const data = { ...rec, id, project: await canonicalProject(rec.project) } as Rec;
   if (kind === "ssl") for (const f of ["file_cert", "file_key", "file_csr", "certificateInfo"]) delete data[f];
+  if (kind === "servers") mergeLegacyPlatform(data);
   if (kind === "servers") return prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('di-inventory-network-allocation',0))`;
     const rows = await tx.server.findMany({select:{data:true}});
@@ -77,11 +89,12 @@ export async function update(kind: Kind, id: string, rec: Rec): Promise<Rec> {
     if (!rows.length) throw new Error("SSL record not found");
     return rows[0].data;
   }
+  if (kind === "servers") mergeLegacyPlatform(data);
   if (kind === "servers") return prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('di-inventory-network-allocation',0))`;
     const current=await tx.server.findUnique({where:{id},select:{data:true}});
     if(!current)throw new ProjectError("Server record no longer exists.");
-    const previous=current.data as Rec, fillMissing=data.networkAuto==="yes" || previous.platform!==data.platform;
+    const previous=current.data as Rec, fillMissing=data.networkAuto==="yes" || containerRuntime(previous.platform)!==containerRuntime(data.platform);
     delete data.networkAuto;
     const rows=await tx.server.findMany({select:{data:true}});
     let record:Rec;

@@ -1,29 +1,31 @@
 import React from "react";
 import { appPath } from "@/lib/paths";
-import { technology, technologyGroups, projectGroups, type TechnologyKind } from "@/lib/technology";
+import { technology, technologyGroups, projectGroups, platformGroups, platformParts, type TechnologyKind } from "@/lib/technology";
 import assets from "@/lib/technology-assets.json";
 import { type Rec, fmt } from "@/lib/model";
 
 export function TechnologyLogo({ value, kind, size = 16 }: { value: unknown; kind: TechnologyKind; size?: number }) {
-  const { icon } = technology(value, kind);
+  const { icon } = technology(kind === "platform" ? platformParts(value)[0] : value, kind);
   if (!icon || !Object.hasOwn(assets, icon)) return null;
   // Local, allowlisted SVG paths only; <img> keeps SVG out of the document DOM.
   return <img className="technology-logo" src={appPath(`/icons/technology/${icon}.svg`)} alt="" width={size} height={size} draggable={false} />;
 }
 export function TechnologyLabel({ value, kind, size = 16 }: { value: unknown; kind: TechnologyKind; size?: number }) {
+  const parts = kind === "platform" ? platformParts(value) : [];
+  if(parts.length > 1) return <span className="platform-stack" title={String(value)}>{parts.map((part,i)=><TechnologyLabel key={`${i}-${part}`} value={part} kind={kind} size={size}/>)}</span>;
   const { text } = technology(value, kind);
   return <span className="technology-label" title={text}><TechnologyLogo value={value} kind={kind} size={size} /><span className="technology-text">{text}</span></span>;
 }
-export type SummaryField = "os" | "platform" | "project";
+export type SummaryField = "os" | "platform" | "virtualization" | "project";
 export function TechnologySummary({ rows, onSelect, selected, report = false }: { rows: Rec[]; onSelect?: (field: SummaryField, label: string) => void; selected?: Partial<Record<SummaryField, string>>; report?: boolean }) {
-  const fields = ["os", "platform", "project"] as const;
-  return <div className={`technology-summary technology-summary-three ${report ? "report-distributions" : ""}`}>{fields.map(field => {
+  const fields = ["os", "platform", "virtualization", "project"] as const;
+  return <div className={`technology-summary technology-summary-three technology-summary-four ${report ? "report-distributions" : "dashboard-distributions"}`}>{fields.map(field => {
     const kind = field === "os" ? "os" : "platform";
     const isProject = field === "project";
-    const groups = isProject ? projectGroups(rows) : technologyGroups(rows, kind, field);
+    const groups = isProject ? projectGroups(rows) : field === "platform" ? platformGroups(rows) : technologyGroups(rows, kind, field);
     const visible = report && isProject ? groups.slice(0, 10) : groups;
     return <section className="panel technology-panel" key={field}>
-      <div className="panelhead"><h2>{field === "os" ? "Operating systems" : isProject ? "Projects" : "Runtime platforms"}</h2><span className="sub">{isProject ? `${fmt(groups.filter(([name]) => name !== "Unassigned").length)} projects · ` : ""}{fmt(rows.length)} resources</span></div>
+      <div className="panelhead"><h2>{field === "os" ? "Operating systems" : isProject ? "Projects" : field === "virtualization" ? "Server Type" : "Platforms"}</h2><span className="sub">{isProject ? `${fmt(groups.filter(([name]) => name !== "Unassigned").length)} projects · ` : ""}{fmt(rows.length)} resources{field==="platform"?" · multiple per resource":""}</span></div>
       <div className="technology-breakdown" >
         {!groups.length ? <div className="empty">No data</div> : <>
           {visible.map(([label,n]) => {

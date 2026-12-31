@@ -93,6 +93,7 @@ async function main() {
       name text PRIMARY KEY, owner text NOT NULL DEFAULT '', description text NOT NULL DEFAULT '',
       status text NOT NULL DEFAULT 'Not assessed', progress integer CHECK(progress BETWEEN 0 AND 100),
       target text NOT NULL DEFAULT '', members text[] NOT NULL DEFAULT '{}')`);
+    await tx.$executeRawUnsafe(`ALTER TABLE public.workspace_projects ADD COLUMN IF NOT EXISTS pic text[] NOT NULL DEFAULT '{}', ADD COLUMN IF NOT EXISTS project_type text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS start_date text NOT NULL DEFAULT ''`);
     await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_files (
       id text PRIMARY KEY, project text NOT NULL REFERENCES public.workspace_projects(name),
       parent text NOT NULL DEFAULT '', name text NOT NULL, kind text NOT NULL CHECK(kind IN ('folder','file')),

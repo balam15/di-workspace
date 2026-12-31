@@ -1,10 +1,12 @@
+import {resolveNames} from "@/lib/display-name-server";
+import {displayName} from "@/lib/display-name";
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { guard } from "@/lib/auth";
 import { loadConfig } from "@/lib/config";
 import { s3Get, s3Put } from "@/lib/s3";
-import { canAccess, validName, validProject, SYSTEM_FOLDERS, MAX_FILE, MAX_UPLOAD_FILE, PROJECT_FOLDERS, PROJECT_STATES, isEditableText, type ProjectProfile, type WorkspaceFile } from "@/lib/workspace";
+import { canAccess, validName, validProject, SYSTEM_FOLDERS, MAX_FILE, MAX_UPLOAD_FILE, PROJECT_FOLDERS, PROJECT_STATES, PROJECT_TYPES, isEditableText, type ProjectProfile, type WorkspaceFile } from "@/lib/workspace";
 import { checkOfficeZip } from "@/lib/editor-archive";
 import { cachedOfficePreview } from "@/lib/office-preview-cache";
 import { OfficePreviewError, officePreviewKind, renderOfficePreview } from "@/lib/office-preview";
@@ -21,13 +23,19 @@ export async function GET(req:Request){
  const q=new URL(req.url).searchParams;const project=q.get("project")||"";const action=q.get("action")||"projects";
  try{
   if(action==="directory") return NextResponse.json((await prisma.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects ORDER BY name`).map(r=>r.name));
-  if(action==="projects") { const rows=await prisma.$queryRaw<ProjectProfile[]>`SELECT * FROM public.workspace_projects ORDER BY name`;return NextResponse.json(rows.filter(p=>canAccess(g.user.role,g.user.username,p.members)).map(p=>g.user.role==="Admin"?p:{...p,members:[]})); }
+  if(action==="projects") { const rows=await prisma.$queryRaw<ProjectProfile[]>`SELECT * FROM public.workspace_projects ORDER BY name`;const visible=rows.filter(p=>canAccess(g.user.role,g.user.username,p.members));const names=await resolveNames(visible.flatMap(p=>[p.owner,...(p.pic||[])]));return NextResponse.json(visible.map(p=>({...p,members:g.user.role==="Admin"?p.members:[],owner_display:displayName(p.owner,names),pic_display:(p.pic||[]).map(id=>displayName(id,names))}))); }
+  if(action==="profile-users"){
+   if(g.user.role!=="Admin"&&g.user.role!=="Editor")return fail("Editor access required",403);
+   const members=g.user.role==="Admin"?null:project?(await allowed(project,g.user)).members:[g.user.username];
+   const users=await prisma.user.findMany({where:{status:"Active"},select:{username:true,name:true},orderBy:{username:"asc"}});
+   return NextResponse.json(users.filter(u=>!members||members.some(m=>m.toLowerCase()===u.username.toLowerCase())));
+  }
   await allowed(project,g.user);
-  if(action==="files")return NextResponse.json(await prisma.$queryRaw<WorkspaceFile[]>`SELECT * FROM public.workspace_files WHERE project=${project} AND deleted_at IS NULL ORDER BY kind DESC,name`);
+  if(action==="files"){const rows=await prisma.$queryRaw<WorkspaceFile[]>`SELECT * FROM public.workspace_files WHERE project=${project} AND deleted_at IS NULL ORDER BY kind DESC,name`;const names=await resolveNames(rows.map(r=>r.owner));return NextResponse.json(rows.map(r=>({...r,owner_display:displayName(r.owner,names)})));}
   const id=q.get("id")||"";
   const file=(await prisma.$queryRaw<WorkspaceFile[]>`SELECT * FROM public.workspace_files WHERE project=${project} AND id=${id} AND kind='file' AND deleted_at IS NULL`)[0];if(!file)throw new RequestError("File not found",404);
-  if(action==="versions")return NextResponse.json(await prisma.$queryRaw`SELECT version,size,owner,"createdAt" FROM public.workspace_versions WHERE id=${id} ORDER BY version DESC`);
-  if(action!=="download"&&action!=="preview")return fail("Unknown action");
+  if(action==="versions"){const rows=await prisma.$queryRaw<{version:number;size:number;owner:string;createdAt:string}[]>`SELECT version,size,owner,"createdAt" FROM public.workspace_versions WHERE id=${id} ORDER BY version DESC`;const names=await resolveNames(rows.map(r=>r.owner));return NextResponse.json(rows.map(r=>({...r,owner_display:displayName(r.owner,names)})));}
+  if(!["download","preview"].includes(action))return fail("Unknown action");
   const version=Number(q.get("version")||file.version);if(!Number.isInteger(version)||version<1)return fail("Invalid version");
   const v=(await prisma.$queryRaw<{object_key:string;bucket:string;endpoint:string}[]>`SELECT object_key,bucket,endpoint FROM public.workspace_versions WHERE id=${id} AND version=${version}`)[0];if(!v)throw new RequestError("Version not found",404);
   const cfg=await storage();if(v.bucket!==cfg.bucket||v.endpoint!==cfg.endpoint)throw new RequestError("Storage configuration differs from original upload; restore its settings.",409);
@@ -77,20 +85,29 @@ export async function POST(req:Request){
    });return NextResponse.json({ok:true});
   }
   if(action==="profile"){
-   const editorCreate=g.user.role!=="Admin";
-   if(editorCreate && String(form.get("createOnly"))!=="yes")return fail("Only administrators can change existing project settings or membership",403);
+   const admin=g.user.role==="Admin",createOnly=String(form.get("createOnly"))==="yes";
    const status=String(form.get("status")||"Not assessed"), progressText=String(form.get("progress")||"");const progress=progressText===""?null:Number(progressText);
    if(!(PROJECT_STATES as readonly string[]).includes(status)|| (progress!==null&&(!Number.isInteger(progress)||progress<0||progress>100)))return fail("Invalid status or progress");
-   const members=editorCreate?[g.user.username]:[...new Set(String(form.get("members")||"").split(/[,\n]/).map(s=>s.trim()).filter(Boolean))];if(members.length>100||members.some(m=>m.length>160))return fail("Invalid membership");
-   const owner=(editorCreate?g.user.username:String(form.get("owner")||"")).slice(0,160),description=String(form.get("description")||"").slice(0,4000),target=String(form.get("target")||"").slice(0,10);
+   const description=String(form.get("description")||"").slice(0,4000),target=String(form.get("target")||""),startDate=String(form.get("start_date")||""),projectType=String(form.get("project_type")||"");
+   const validDate=(v:string)=>!v||(/^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v);
+   if(!validDate(target)||!validDate(startDate)||(startDate&&target&&startDate>target)|| (projectType&&!(PROJECT_TYPES as readonly string[]).includes(projectType)))return fail("Invalid project type or dates");
+   const requestedMembers=[...new Set(String(form.get("members")||"").split(/[,\n]/).map(s=>s.trim()).filter(Boolean))];if(requestedMembers.length>100||requestedMembers.some(m=>m.length>160))return fail("Invalid membership");
+   const requestedPic=[...new Set(form.getAll("pic").flatMap(v=>String(v).split(",")).map(s=>s.trim()).filter(Boolean))];if(requestedPic.length>100||requestedPic.some(m=>m.length>160))return fail("Invalid PIC");
    await prisma.$transaction(async tx=>{
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${"di-workspace:"+project},0))`;
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('di-workspace-project-directory',0))`;
-    const duplicate=(await tx.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects WHERE lower(btrim(name))=lower(${project}) AND name<>${project}`)[0];
-    if(duplicate)throw new RequestError(`Project already exists: ${duplicate.name}`,409);
-    if((editorCreate||String(form.get("createOnly"))==="yes") && (await tx.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects WHERE lower(btrim(name))=lower(${project})`).length)throw new RequestError("Project already exists. Only Admin may change its settings.",409);
-    const written=await tx.$executeRaw`INSERT INTO public.workspace_projects(name,owner,description,status,progress,target,members) VALUES(${project},${owner},${description},${status},${progress},${target},ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(members)}::jsonb))) ON CONFLICT(name) DO UPDATE SET owner=EXCLUDED.owner,description=EXCLUDED.description,status=EXCLUDED.status,progress=EXCLUDED.progress,target=EXCLUDED.target,members=EXCLUDED.members WHERE ${!editorCreate}`;
-    if(written!==1)throw new RequestError("Project already exists. Only Admin may change its settings.",409);
+    const existing=(await tx.$queryRaw<ProjectProfile[]>`SELECT * FROM public.workspace_projects WHERE lower(btrim(name))=lower(${project}) FOR UPDATE`)[0];
+    if(existing&&(existing.name!==project||createOnly))throw new RequestError(`Project already exists: ${existing.name}`,409);
+    if(existing&&!canAccess(g.user.role,g.user.username,existing.members))throw new RequestError("Project access not granted",403);
+    if(!existing&&!admin&&!createOnly)throw new RequestError("Project not found",404);
+    const members=admin?requestedMembers:existing?existing.members:[g.user.username];
+    const owner=(!admin&&!existing?g.user.username:String(form.get("owner")||"")).slice(0,160);
+    const pic=!admin&&!existing?[g.user.username]:requestedPic;
+    const active=await tx.user.findMany({where:{status:"Active"},select:{username:true}});
+    const selectable=(name:string)=>active.some(u=>u.username===name)&&(admin||members.some(m=>m.toLowerCase()===name.toLowerCase()));
+    if(owner&&owner!==existing?.owner&&!selectable(owner))throw new RequestError("Select an active authorized project owner",400);
+    if(pic.some(n=>!existing?.pic?.includes(n)&&!selectable(n)))throw new RequestError("Select active authorized project PICs",400);
+    await tx.$executeRaw`INSERT INTO public.workspace_projects(name,owner,description,status,progress,target,members,pic,project_type,start_date) VALUES(${project},${owner},${description},${status},${progress},${target},ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(members)}::jsonb)),ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(pic)}::jsonb)),${projectType},${startDate}) ON CONFLICT(name) DO UPDATE SET owner=EXCLUDED.owner,description=EXCLUDED.description,status=EXCLUDED.status,progress=EXCLUDED.progress,target=EXCLUDED.target,members=EXCLUDED.members,pic=EXCLUDED.pic,project_type=EXCLUDED.project_type,start_date=EXCLUDED.start_date`;
     for(const folder of SYSTEM_FOLDERS)await tx.$executeRaw`INSERT INTO public.workspace_files(id,project,parent,name,kind,owner) VALUES(${randomUUID()},${project},'',${folder},'folder','system') ON CONFLICT(project,parent,name) DO NOTHING`;
    });
    return NextResponse.json({ok:true});

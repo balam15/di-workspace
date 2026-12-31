@@ -1,4 +1,4 @@
-import { technology } from "./technology.ts";
+import { technology, primaryPlatform } from "./technology.ts";
 import type { Rec } from "./model.ts";
 
 export const MONITORING_TOOLS = [
@@ -25,7 +25,7 @@ export function monitoringRecord(values: unknown[], status: unknown) {
   return { monitoringTools: tools, monitoringStatus: tools.length ? "Recorded" : status === "Not monitored" ? "Not monitored" : "Unknown" };
 }
 export const projectName = (row: Rec) => String(row.project ?? "").trim() || "Unassigned";
-export const family = (row: Rec, kind: "os" | "platform") => technology(row[kind], kind).family;
+export const family = (row: Rec, kind: "os" | "platform") => technology(kind === "platform" ? primaryPlatform(row[kind]) : row[kind], kind).family;
 export function serverMatches(row: Rec, os: string, monitoring: string) {
   return (!os || family(row, "os") === os) && monitoringMatches(row, monitoring);
 }

@@ -1,0 +1,12 @@
+export const ORIGIN:string;export const BASE:string;export const MAX_OFFICE:number;
+export type Format='docx'|'xlsx'|'pptx'|'pdf';
+export type Scope={uid:string;project:string;id:string;version:number;format:Format;key:string;mode?:'edit'|'view'};
+export function derive(secret:string,purpose:string):string;
+export function sign(payload:Record<string,unknown>,secret:string):string;
+export function verify(token:string,secret:string,now?:number):Record<string,unknown>;
+export function documentKey(secret:string,id:string,version:number,objectKey:string):string;
+export function scopeToken(scope:Scope,secret:string,now?:number):string;
+export function readScope(token:string,secret:string,now?:number):Scope;
+export function callbackPayload(body:Record<string,unknown>,header:string|null,secret:string):{key:string;status:number;url?:string;users?:string[]};
+export function checkDownload(header:string|null,url:string,secret:string):void;
+export function safeExportUrl(raw:unknown):string;

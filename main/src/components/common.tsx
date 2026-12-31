@@ -111,7 +111,7 @@ export function Charts({
 
 // Faithful port of cell(k,r,key) including the v1.2 overrides.
 export function CellValue({ k, r, colKey, config }: { k: Kind; r: Rec; colKey: string; config: Config }) {
-  if (colKey === "platform" || colKey === "appPlatform" || colKey === "os") return <TechnologyLabel value={r[colKey]} kind={colKey === "os" ? "os" : "platform"} />;
+  if (colKey === "platform" || colKey === "virtualization" || colKey === "os") return <TechnologyLabel value={r[colKey]} kind={colKey === "os" ? "os" : "platform"} />;
   if (colKey === "project") {
     const p = (r.project as string) || "Unassigned";
     return <span className={`pill ${p === "Unassigned" ? "" : "blue"}`}>{p}</span>;

@@ -18,7 +18,7 @@ export function useWorkspaceNavigation(isAdmin: boolean) {
     return {
       setDetail: (patch: Partial<DetailLocation>) => setRoute(prev => ({...prev,...detailLocation({...prev,...patch})})),
       setPage: field("page"), setEnv: field("env"), setProjectFilter: field("projectFilter"), setAppFilter: field("appFilter"),
-      setPlatformFilter: field("platformFilter"), setOsFilter: field("osFilter"), setMonitorFilter: field("monitorFilter"),
+      setPlatformFilter: field("platformFilter"), setServerTypeFilter: field("serverTypeFilter"), setOsFilter: field("osFilter"), setMonitorFilter: field("monitorFilter"),
       setStatusFilter: field("statusFilter"), setSortKey: field("sortKey"), setAscending: field("ascending"), setPg: field("pg"),
       setReportType: field("reportType"), setSettingsTab: field("settingsTab"), setWorkspaceProject: field("workspaceProject"), setWorkspaceTab: field("workspaceTab"),
     };

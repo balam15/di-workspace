@@ -18,7 +18,7 @@ type RendererTransport=(url:string,options:RendererOptions)=>Promise<Response>;
 // Only the fixed endpoint above is passed by the production caller. No redirects.
 export async function postOfficeMultipart(url:string,opts:RendererOptions):Promise<Response>{
  const file=opts.body.get("files");
- if(!file||typeof file==="string"||!/^document\.(docx|pptx)$/.test(file.name)||file.size>MAX_EDITOR_FILE)throw new OfficePreviewError("Invalid Office input.",422);
+ if(!file||typeof file==="string"||!/^document\.(docx|pptx|xlsx)$/.test(file.name)||file.size>MAX_EDITOR_FILE)throw new OfficePreviewError("Invalid Office input.",422);
  const boundary="di-office-"+randomBytes(24).toString("hex");
  const data=Buffer.from(await file.arrayBuffer());
  const head=Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="${file.name}"\r\nContent-Type: application/octet-stream\r\n\r\n`);
@@ -60,7 +60,7 @@ function logFailure(stage:string,e:unknown){
 }
 let active=false;
 // Only one in-flight conversion per Main App process, including S3 input read.
-export async function renderOfficePreview(kind:"docx"|"pptx",load:()=>Promise<Uint8Array>,signal:AbortSignal,fetcher:RendererTransport=postOfficeMultipart):Promise<Uint8Array<ArrayBuffer>>{
+export async function renderOfficePreview(kind:"docx"|"pptx"|"xlsx",load:()=>Promise<Uint8Array>,signal:AbortSignal,fetcher:RendererTransport=postOfficeMultipart):Promise<Uint8Array<ArrayBuffer>>{
  if(active)throw new OfficePreviewError("Office preview is busy. Try again shortly.",429);
  const secret=process.env.APP_SECRET;
  if(!secret)throw new OfficePreviewError("Office preview is not configured.",503);

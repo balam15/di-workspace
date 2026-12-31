@@ -141,16 +141,17 @@ const baseFieldsets: Record<Kind, FieldDef[]> = {
     ["env", "Environment"],
     ["location", "Location"],
     ["ip", "IP address"],
-    ["platform", "Runtime platform"],
+    ["platform", "Platform"],
+    ["virtualization", "Server Type", ["", "VMware", "Hyper-V", "Bare Metal", "Nutanix AHV", "AWS", "AWS EC2", "Microsoft Azure", "Azure VM", "Google Cloud", "Managed Cloud Service", "Virtual Endpoint", "Other", "Unknown"]],
     ["cpu", "vCPU"],
     ["memory", "Memory GB / GiB"],
     ["disk", "Disk"],
     ["os", "Operating system"],
     ["owner", "Application owner"],
     ["function", "Function"],
+    ["resourceType", "Resource type / scope"],
     ["role", "DI role"],
     ["severity", "Severity"],
-    ["appPlatform", "Application platform"],
     ["database", "Database"],
     ["dr", "DR configuration"],
     ["az", "AWS availability zone"],
@@ -222,7 +223,7 @@ const baseCols: Record<Kind, [string, string][]> = {
   ],
   server: [
     ["app", "Application"], ["host", "Hostname / Resource"], ["env", "Env."], ["platform", "Platform"],
-    ["os", "OS"], ["appPlatform", "App platform"], ["ip", "IP address"], ["cpu", "vCPU"], ["memory", "Memory GB"], ["monitoringTools", "Monitoring"], ["status", "Status"],
+    ["virtualization", "Server Type"], ["os", "OS"], ["ip", "IP address"], ["cpu", "vCPU"], ["memory", "Memory GB"], ["monitoringTools", "Monitoring"], ["status", "Status"],
   ],
   ssl: [
     ["app", "Application"], ["env", "Env."], ["cn", "Common name"], ["dns", "DNS / Endpoint"], ["type", "SSL type"], ["expiry", "Expiry date"],
@@ -236,7 +237,7 @@ const baseCols: Record<Kind, [string, string][]> = {
 
 const previewKeys: Record<Kind, string[]> = {
   license: ["app", "expiry", "state", "pic", "update"],
-  server: ["host", "env", "platform", "os", "cpu", "memory", "monitoringTools"],
+  server: ["host", "env", "platform", "virtualization", "os", "cpu", "memory", "monitoringTools"],
   ssl: ["app", "state", "cert", "key", "csr"],
   proxy: ["name", "source", "dest", "port", "status"],
 };

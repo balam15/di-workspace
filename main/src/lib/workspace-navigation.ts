@@ -11,13 +11,13 @@ const REPORT_TYPES = ["server", "license", "ssl", "proxy"] as const;
 export type SettingsTab = typeof SETTINGS_TABS[number];
 export type ReportType = typeof REPORT_TYPES[number];
 export type NavigationState = {
-  page: string; env: string; projectFilter: string; appFilter: string; platformFilter: string;
+  page: string; env: string; projectFilter: string; appFilter: string; platformFilter: string; serverTypeFilter: string;
   osFilter: string; monitorFilter: string; statusFilter: string; sortKey: string; ascending: boolean;
   pg: number; reportType: ReportType; settingsTab: SettingsTab; workspaceProject: string; workspaceTab: string;
   folderId: string; detailId: string; detailView: string; revision: string;
 };
 export const DEFAULT_NAVIGATION: NavigationState = {
-  page: "dashboard", env: "", projectFilter: "", appFilter: "", platformFilter: "",
+  page: "dashboard", env: "", projectFilter: "", appFilter: "", platformFilter: "", serverTypeFilter: "",
   osFilter: "", monitorFilter: "", statusFilter: "", sortKey: "", ascending: true,
   pg: 1, reportType: "server", settingsTab: "reminder", workspaceProject: "", workspaceTab: "Overview", folderId: "", detailId: "", detailView: "", revision: "",
 };
@@ -25,6 +25,8 @@ const slug = (value: string) => value.toLowerCase().replace(/ /g, "-");
 const isWorkspace = (page: string) => page === "projects" || page === "documents";
 const isServerScope = (page: string) => ["dashboard", "server", "report"].includes(page);
 const isInventory = (page: string) => ["server", "license", "ssl", "proxy"].includes(page);
+const projectRecords=(n:Pick<NavigationState,'page'|'workspaceProject'|'workspaceTab'>)=>isWorkspace(n.page)&&!!n.workspaceProject&&['Inventory','License','SSL','Proxy MBB'].includes(n.workspaceTab);
+const projectDiagram=(n:Pick<NavigationState,'page'|'workspaceProject'|'workspaceTab'>)=>isWorkspace(n.page)&&!!n.workspaceProject&&n.workspaceTab==='Diagrams';
 const safe = (s: string | null) => (s && s.length <= 256 && !/[\u0000-\u001f\u007f]/.test(s) ? s : "");
 const integer = (s: string | null) => s && /^\d{1,6}$/.test(s) ? Math.max(1, Number(s)) : 1;
 const detailPages = ["server", "license", "ssl", "proxy", "diagram", "wiki", "incidents", "tools", "users"];
@@ -34,15 +36,15 @@ export type DetailLocation = typeof EMPTY_DETAIL;
 export function detailLocation(n: NavigationState): DetailLocation {
   const workspace = isWorkspace(n.page) && !!n.workspaceProject && documentTabs.includes(n.workspaceTab);
   const folderId = workspace ? safe(n.folderId) : "";
-  const detailId = workspace || detailPages.includes(n.page) ? safe(n.detailId) : "";
-  const detailView = detailId && workspace && ["file", "collaborate", "info", "history"].includes(n.detailView) ? n.detailView : detailId && workspace ? "file" : detailId && ["wiki","incidents"].includes(n.page) && n.detailView==="edit" && !n.revision ? "edit" : "";
+  const detailId = workspace || projectRecords(n) || projectDiagram(n) || detailPages.includes(n.page) ? safe(n.detailId) : "";
+  const detailView = detailId && (n.page==='diagram'||projectDiagram(n)) && n.detailView==='editor' ? 'editor' : detailId && workspace && ["file", "collaborate", "info", "history"].includes(n.detailView) ? n.detailView : detailId && workspace ? "file" : detailId && ["wiki","incidents"].includes(n.page) && n.detailView==="edit" && !n.revision ? "edit" : "";
   const revision = detailId && ["wiki", "incidents"].includes(n.page) && /^\d{1,9}$/.test(n.revision) && Number(n.revision)>0 ? n.revision : "";
   return {folderId, detailId, detailView, revision};
 }
 export function updateNavigation<K extends keyof NavigationState>(prev: NavigationState,key: K,value: NavigationState[K]): NavigationState {
   if (Object.is(prev[key], value)) return prev;
   const reset = key === "page" || key === "workspaceProject" || key === "workspaceTab";
-  return {...prev, ...(reset ? EMPTY_DETAIL : {}), [key]:value};
+  return {...prev, ...(key==="page" && value==="documents"?{workspaceTab:"Documents"}:{}), ...(reset ? EMPTY_DETAIL : {}), ...(key==='workspaceTab'||key==='workspaceProject'?{pg:1,sortKey:'',ascending:true,statusFilter:''}:{}), [key]:value};
 }
 export function parseNavigation(search: string, isAdmin: boolean): NavigationState {
   const p = new URLSearchParams(search);
@@ -51,7 +53,7 @@ export function parseNavigation(search: string, isAdmin: boolean): NavigationSta
   if (!isAdmin && ["users", "settings"].includes(page)) return { ...DEFAULT_NAVIGATION };
   const n: NavigationState = {
     ...DEFAULT_NAVIGATION, page,
-    env: safe(p.get("env")), projectFilter: safe(p.get("project")), appFilter: safe(p.get("app")), platformFilter: safe(p.get("platform")),
+    env: safe(p.get("env")), projectFilter: safe(p.get("project")), appFilter: safe(p.get("app")), platformFilter: safe(p.get("platform")).startsWith("Infrastructure: ") ? "" : safe(p.get("platform")), serverTypeFilter: safe(p.get("serverType")) || (safe(p.get("platform")).startsWith("Infrastructure: ") ? safe(p.get("platform")).slice(16) : ""),
     osFilter: isServerScope(page) ? safe(p.get("os")) : "", monitorFilter: isServerScope(page) ? safe(p.get("monitoring")) : "",
     statusFilter: isInventory(page) ? safe(p.get("status")) : "", sortKey: isInventory(page) || page === "report" ? safe(p.get("sort")) : "",
     ascending: p.get("order") !== "desc", pg: isInventory(page) ? integer(p.get("p")) : 1,
@@ -60,18 +62,21 @@ export function parseNavigation(search: string, isAdmin: boolean): NavigationSta
   if (page === "settings") n.settingsTab = SETTINGS_TABS.find(t => t === p.get("tab")) || "reminder";
   if (isWorkspace(page)) {
     n.workspaceProject = safe(p.get("workspace"));
-    n.workspaceTab = WORKSPACE_TABS.find(t => slug(t) === p.get("tab")) || (page === "documents" ? "Documents" : "Overview");
+    n.workspaceTab = (page === "documents" ? WORKSPACE_TABS.filter(t=>documentTabs.includes(t)) : WORKSPACE_TABS).find(t => slug(t) === p.get("tab")) || (page === "documents" ? "Documents" : "Overview");
   }
+  if(page==="documents" && p.has("tab") && !documentTabs.some(t=>slug(t)===p.get("tab"))) return {...n,...EMPTY_DETAIL};
+  if(!isServerScope(n.page)&&!projectRecords(n))n.serverTypeFilter="";
+  if(projectRecords(n)){n.statusFilter=safe(p.get('status'));n.sortKey=safe(p.get('sort'));n.pg=integer(p.get('p'));}
   return {...n,...detailLocation({...n,folderId:safe(p.get("folder")),detailId:safe(p.get("id")),detailView:safe(p.get("view")),revision:safe(p.get("revision"))})};
 }
 export function navigationSearch(n: NavigationState): string {
   const p = new URLSearchParams();
   p.set("page", PAGE_SLUGS[n.page] || "dashboard");
   const set = (key: string, value: string) => { if (value) p.set(key, value); };
-  set("env", n.env); set("project", n.projectFilter); set("app", n.appFilter); set("platform", n.platformFilter);
+  set("env", n.env); set("project", n.projectFilter); set("app", n.appFilter); set("platform", n.platformFilter); if(isServerScope(n.page)||projectRecords(n))set("serverType",n.serverTypeFilter);
   if (isServerScope(n.page)) { set("os", n.osFilter); set("monitoring", n.monitorFilter); }
-  if (isInventory(n.page)) { set("status", n.statusFilter); if (n.pg > 1) set("p", String(n.pg)); }
-  if (isInventory(n.page) || n.page === "report") {
+  if (isInventory(n.page)||projectRecords(n)) { set("status", n.statusFilter); if (n.pg > 1) set("p", String(n.pg)); }
+  if (isInventory(n.page) || projectRecords(n) || n.page === "report") {
     set("sort", n.sortKey); if (n.sortKey && !n.ascending) set("order", "desc");
   }
   if (n.page === "report" && n.reportType !== "server") set("dataset", n.reportType);

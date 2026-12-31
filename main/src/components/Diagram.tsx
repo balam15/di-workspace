@@ -1,4 +1,5 @@
 "use client";
+import {PagedRows} from "@/components/Pagination";
 import {ActionBar,ActionButton,SelectionBox,ActionDialog} from "@/components/ActionToolbar";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Head } from "@/components/common";
@@ -31,6 +32,9 @@ function dateLabel(value?: string) {
 
 export interface DiagramViewProps {
   drawioUrl: string;
+  embeddedProject?: boolean;
+  standalone?: boolean;
+  onProject?: (name:string)=>void;
   projectNames:string[];
   diagrams: DiagramRec[];
   env: string;
@@ -70,6 +74,19 @@ export default function DiagramView(props: DiagramViewProps) {
   const [saveStatus, setSaveStatus] = useState("");
   const [problem, setProblem] = useState("");
   const [allowDiscard, setAllowDiscard] = useState(false);
+  const [participants,setParticipants]=useState<{id:string;name:string;editing:boolean}[]>([]);
+  const [presenceOK,setPresenceOK]=useState(false);
+  useEffect(()=>{
+    if(!editor||!ready)return;
+    let active=true,busy=false;const tab=crypto.randomUUID();
+    const endpoint=appPath('/api/diagram-presence');
+    const payload=(action:string)=>JSON.stringify({action,id:editor.id,tab});
+    const ping=async()=>{if(!active||busy)return;busy=true;try{const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:payload('presence'),cache:'no-store',signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error('Presence unavailable');const v=await r.json();if(active){setParticipants(v.users);setPresenceOK(true);}}catch{if(active)setPresenceOK(false);}finally{busy=false;}};
+    const leave=()=>{void fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:payload('leave'),keepalive:true,cache:'no-store'}).catch(()=>{});};
+    void ping();const timer=setInterval(ping,20000);window.addEventListener('pagehide',leave);
+    return()=>{active=false;clearInterval(timer);window.removeEventListener('pagehide',leave);leave();};
+  },[editor,ready]);
+  useEffect(()=>{if(!editor)return;const warn=(e:BeforeUnloadEvent)=>{if(session.current?.pending||session.current?.error){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn);},[editor]);
 
   const items = useMemo(() => diagrams.filter(d => {
     const haystack = `${d.name} ${d.filename} ${d.project} ${d.app} ${d.platform} ${d.env}`.toLowerCase();
@@ -82,7 +99,7 @@ export default function DiagramView(props: DiagramViewProps) {
   const drawioOrigin = useMemo(() => { try { return new URL(drawioUrl).origin; } catch { return ""; } }, [drawioUrl]);
   const editorSrc = useMemo(() => {
     if (!drawioOrigin) return "";
-    const base = `${drawioUrl}/index.html?embed=1&proto=json&spin=1&libraries=1&ui=min&noExitBtn=1&offline=1`;
+    const base = `${drawioUrl}/index.html?embed=1&proto=json&spin=1&libraries=1&ui=simple&noExitBtn=1&offline=1`;
     return canEdit ? base : `${base}&chromeless=1&nav=1&toolbar=1`;
   }, [drawioUrl, drawioOrigin, canEdit]);
   const post = useCallback((msg: Record<string, unknown>) => {
@@ -131,6 +148,7 @@ export default function DiagramView(props: DiagramViewProps) {
     session.current = null;
   }, []);
 
+  function openNewTab(d:DiagramRec){window.open(appPath('/?'+new URLSearchParams({page:'inventory-diagram',id:d.id,view:'editor'})), '_blank','noopener,noreferrer');}
   function openEditor(d: DiagramRec) {
     if (session.current) return;
     session.current = new DiagramSaveSession(d.id, d.xml || BLANK_XML, d.updatedAt);
@@ -144,7 +162,7 @@ export default function DiagramView(props: DiagramViewProps) {
     if (snapshot.current) { clearTimeout(snapshot.current.timer); snapshot.current.reject(new Error("Editor closed")); snapshot.current = null; }
     session.current = null; readyRef.current = false; initialized.current = false;
     if (dialogRef.current?.open) dialogRef.current.close();
-    setEditor(null); setReady(false); setSelectedId("");
+    setEditor(null); setReady(false); setSelectedId(""); setParticipants([]);setPresenceOK(false);if(props.standalone)window.close();
   }
   useEffect(()=>{if(editor&&editor.id!==selectedId){if(snapshot.current){clearTimeout(snapshot.current.timer);snapshot.current.reject(new Error("Editor closed"));snapshot.current=null;}session.current=null;readyRef.current=false;initialized.current=false;dialogRef.current?.close();setEditor(null);setReady(false);return;}if(!editor&&selectedId){const d=diagrams.find(x=>x.id===selectedId);if(d)openEditor(d);}},[selectedId,editor,diagrams]);
   function captureXml(): Promise<string> {
@@ -208,22 +226,23 @@ export default function DiagramView(props: DiagramViewProps) {
   }
 
   const chosen=items.find(d=>d.id===chosenId);
+  const actions=<ActionBar count={chosen?1:0} onClear={()=>setChosenId('')}><ActionButton icon="add" label="New diagram" disabled={!canEdit} onClick={()=>void newDiagram()}/><ActionButton icon="upload" label="Import diagram" disabled={!canEdit} onClick={()=>setUploadOpen(true)}/><ActionButton icon="edit" label="Edit diagram" disabled={!canEdit||!chosen} onClick={()=>chosen&&openNewTab(chosen)}/><ActionButton icon="duplicate" label="Duplicate diagram" disabled={!canEdit||!chosen} onClick={async()=>{if(!chosen||!await confirm({title:'Duplicate diagram',message:`Create a copy of ${chosen.name}?`}))return;const d=await onAdd({name:chosen.name+' - Copy',filename:'copy-'+chosen.filename,project:chosen.project,app:chosen.app,env:chosen.env,platform:chosen.platform,xml:chosen.xml});if(d)setChosenId(d.id);}}/><ActionButton icon="detail" label="Diagram details" disabled={!chosen} onClick={()=>chosen&&setInfo(chosen)}/><ActionButton icon="download" label="Download diagram" disabled={!chosen} onClick={()=>chosen&&download(chosen.filename||'diagram.drawio',chosen.xml)}/><ActionButton icon="delete" label="Delete diagram" danger disabled={!canEdit||!chosen} onClick={async()=>{if(chosen&&await confirm({title:'Delete diagram',message:`Delete ${chosen.name}?`,danger:true,confirmLabel:'Delete'})){await onRemove(chosen.id);setChosenId('');}}}/></ActionBar>;
   return <>
-    <Head title="Inventory Diagram" description="Browse architecture diagrams. Click a diagram name to open Draw.io in a full-screen editor." />
-    {scopeNode?.(<ActionBar count={chosen?1:0} onClear={()=>setChosenId('')}><ActionButton icon="add" label="New diagram" disabled={!canEdit} onClick={()=>void newDiagram()}/><ActionButton icon="upload" label="Import diagram" disabled={!canEdit} onClick={()=>setUploadOpen(true)}/><ActionButton icon="edit" label="Edit diagram" disabled={!canEdit||!chosen} onClick={()=>chosen&&openEditor(chosen)}/><ActionButton icon="duplicate" label="Duplicate diagram" disabled={!canEdit||!chosen} onClick={async()=>{if(!chosen||!await confirm({title:'Duplicate diagram',message:`Create a copy of ${chosen.name}?`}))return;const d=await onAdd({name:chosen.name+' - Copy',filename:'copy-'+chosen.filename,project:chosen.project,app:chosen.app,env:chosen.env,platform:chosen.platform,xml:chosen.xml});if(d)setChosenId(d.id);}}/><ActionButton icon="detail" label="Diagram details" disabled={!chosen} onClick={()=>chosen&&setInfo(chosen)}/><ActionButton icon="download" label="Download diagram" disabled={!chosen} onClick={()=>chosen&&download(chosen.filename||'diagram.drawio',chosen.xml)}/><ActionButton icon="delete" label="Delete diagram" danger disabled={!canEdit||!chosen} onClick={async()=>{if(chosen&&await confirm({title:'Delete diagram',message:`Delete ${chosen.name}?`,danger:true,confirmLabel:'Delete'})){await onRemove(chosen.id);setChosenId('');}}}/></ActionBar>)}
+    {!props.embeddedProject&&!props.standalone&&<Head title="Inventory Diagram" description="Browse architecture diagrams. Click a diagram name to open a new tab."/>}
+    {!props.embeddedProject&&!props.standalone&&scopeNode?.(null)}
     {uploadOpen&&<ActionDialog title="Import diagram" onClose={()=>setUploadOpen(false)}><div className="di-upload-target" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();void importDiagram(e.dataTransfer.files[0]);}}><div><ActionButton icon="upload" label="Choose diagram file" onClick={()=>fileRef.current?.click()}/><p>Drag and drop a Draw.io file here, or choose a file.</p><small>.drawio / .xml · 5 MiB maximum</small><input ref={fileRef} type="file" accept=".drawio,.xml" hidden onChange={e=>void importDiagram(e.currentTarget.files?.[0])}/></div></div></ActionDialog>}
     {info&&<ActionDialog title={info.name} onClose={()=>setInfo(null)}><p>Project: {info.project}</p><p>Application: {info.app}</p><p>Environment: {info.env}</p><p>Platform: {info.platform}</p><p>File: {info.filename}</p>{canEdit&&<ActionButton icon="edit" label="Edit diagram metadata" onClick={()=>{setMetaId(info.id);setInfo(null);}}/>}</ActionDialog>}
     <section className="panel">
       <div className="panelhead">
         <div className="actions"><h2>Diagram library</h2><input className={styles.search} aria-label="Search diagrams" placeholder="Search diagram, project, application…" value={localSearch} onChange={e => setLocalSearch(e.target.value)} />{localSearch && <button onClick={() => setLocalSearch("")}>Clear</button>}</div>
-        <span className="sub">{items.length} matching diagrams</span>
+        <div className="di-record-actions">{actions}</div>
       </div>
-      <div className="tablewrap">
+      <PagedRows rows={items} onChange={()=>setChosenId("")} key={localSearch+sort.key+String(sort.asc)}>{paged=><div className="tablewrap">
         <table className={styles.table}>
           <thead><tr><th className="di-select-col"/>{([["project","Project"],["name","Diagram name"],["app","Application"],["env","Environment"],["platform","Platform"],["updatedAt","Last updated"]] as const).map(([key,label])=><th key={key} aria-sort={sort.key===key ? sort.asc ? "ascending" : "descending" : "none"}><button className="sort-heading" onClick={()=>setSort(old=>({key,asc:old.key===key ? !old.asc : true}))}>{label}<span aria-hidden="true">{sort.key===key ? sort.asc ? "↑" : "↓" : "↕"}</span></button></th>)}<th>Action</th></tr></thead>
-          <tbody>{items.map(d => <tr key={d.id} className={chosenId===d.id?"selectedrow":""}><td><SelectionBox label={`Select ${d.name}`} checked={chosenId===d.id} onChange={v=>setChosenId(v?d.id:"")}/></td>
-            <td>{d.project || "Unassigned"}</td>
-            <td><button type="button" className={styles.name} onClick={() => openEditor(d)} title={`Open ${d.name}`}><img src={drawioIcon} alt="" width={18} height={18} />{d.name}</button></td>
+          <tbody>{paged.map(d => <tr key={d.id} className={chosenId===d.id?"selectedrow":""}><td><SelectionBox label={`Select ${d.name}`} checked={chosenId===d.id} onChange={v=>setChosenId(v?d.id:"")}/></td>
+            <td>{d.project&&d.project!=="Unassigned"&&props.onProject?<button className="link" type="button" onClick={()=>props.onProject?.(d.project)}>{d.project}</button>:d.project||"Unassigned"}</td>
+            <td><button type="button" className={styles.name} onClick={() => openNewTab(d)} title={`Open ${d.name}`}><img src={drawioIcon} alt="" width={18} height={18} />{d.name}</button></td>
             <td>{d.app || "Unassigned"}</td><td><span className="pill">{d.env || "ALL"}</span></td>
             <td>{d.platform ? <TechnologyLabel value={d.platform} kind="platform" size={16} /> : "—"}</td>
             <td>{dateLabel(d.updatedAt)}</td>
@@ -231,14 +250,16 @@ export default function DiagramView(props: DiagramViewProps) {
           </tr>)}</tbody>
         </table>
         {!items.length && <div className="empty">{diagrams.length ? "No diagrams match the current filters." : "No diagrams yet. Import a file or create a new diagram."}</div>}
-      </div>
+      </div>}</PagedRows>
     </section>
     {editor && <dialog ref={dialogRef} className={styles.modal} aria-label={`Draw.io — ${editor.name}`} onCancel={e => { e.preventDefault(); void requestExit(); }}>
-      <header className={styles.header}>
-        <div className={styles.heading}><img src={drawioIcon} width={24} height={24} alt=""/><div><h2>{editor.name}</h2><p>{editor.project || "Unassigned"} / {editor.app} · {editor.env || "ALL"}{canEdit ? " · Autosave enabled" : " · Read-only"}</p></div></div>
-        <div className={styles.controls}><button disabled={busy} onClick={downloadEditor}>Download</button>{allowDiscard && <button disabled={busy} onClick={() => { if (window.confirm("Exit without saving remaining changes? Download a copy first if needed.")) closeEditor(); }}>Exit without saving</button>}<button className="primary" disabled={busy} onClick={requestExit}>✕ Exit</button></div>
+      <header className="office-statusbar di-diagram-bar">
+        <span className="office-brand"><img src={appPath('/icons/di-workspace.svg')} width={20} height={20} alt=""/>DI Workspace</span><span className="di-editor-title" title={editor.name}>{editor.name}</span><span className="office-status-spacer"/>
+        <span className="office-status-text" role="status" title={problem||saveStatus}>{busy||saveStatus==='Saving…'?<span className="office-spinner"/>:<span className="office-sync-dot" style={{background:problem?'#ef7777':ready?'#74c69d':'#a1a1aa'}}/>}{problem?'Save failed':busy?'Saving…':ready?(canEdit?(saveStatus||'Autosave'):'Read-only'):'Loading…'}</span>
+        <div className="office-participants" aria-label={presenceOK?'Active diagram users':'Presence connecting'}>{presenceOK&&participants.slice(0,8).map(u=><span key={u.id} className="office-avatar" style={{background:['#3568b7','#166f59','#9959b1','#9b4a16'][Array.from(u.id).reduce((n,c)=>(n+c.charCodeAt(0))%4,0)]}} title={u.name+(u.editing?' · editor':' · viewer')}>{u.name.trim().split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase()}</span>)}{presenceOK&&participants.length>8&&<span>+{participants.length-8}</span>}</div>
+        <button disabled={busy} onClick={downloadEditor} title="Download diagram">↓</button>{allowDiscard&&<button disabled={busy} onClick={()=>{if(window.confirm('Exit without saving remaining changes?'))closeEditor();}}>Discard</button>}<button className="office-close" disabled={busy} onClick={requestExit} title="Close diagram" aria-label="Close diagram">×</button>
       </header>
-      <div className={`${styles.status} ${problem ? styles.error : ""}`} role="status" aria-live="polite">{problem || (busy ? "Finishing diagram operation…" : saveStatus || (ready ? "Draw.io connected" : editorSrc ? "Connecting to Draw.io…" : "Draw.io is not configured."))}</div>
+      {problem&&<div className={`${styles.status} ${styles.error}`} role="alert">{problem}</div>}
       <div className={styles.canvas}>
         {editorSrc ? <iframe key={editor.id} ref={iframeRef} className={styles.frame} title={`Draw.io editor — ${editor.name}`} src={editorSrc} referrerPolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-downloads allow-modals" /> : <div className={styles.empty}>Draw.io is not configured. Download remains available.</div>}
         {busy && <div className={styles.busy}>Please wait…</div>}

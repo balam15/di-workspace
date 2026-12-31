@@ -1,0 +1,170 @@
+==================================================================
+ INSTALL DYNATRACE ONEAGENT - LINUX & OPENSHIFT
+ Dynatrace Managed: https://dynatrace.maybank.co.id
+==================================================================
+Ganti semua nilai <...> sebelum dijalankan.
+Jangan simpan token di file ini.
+
+##################################################################
+# A. LINUX (RHEL, x86_64)
+##################################################################
+
+A1. Prasyarat
+    - Akses root/sudo
+    - Host bisa ke Managed cluster / ActiveGate (443 atau 9999)
+    - Token dengan scope "InstallerDownload" (PaaS token)
+    - Environment ID: lihat URL UI, .../e/<ENV-ID>/...
+
+A2. Variabel
+    export DT_URL="https://dynatrace.maybank.co.id/e/<ENV-ID>"
+    export HOST_GROUP="<host-group>"
+    export NET_ZONE="<network-zone>"
+    read -rsp "PaaS token: " DT_TOKEN; echo
+
+A3. Cek koneksi (DNS, TLS, HTTP)
+    getent hosts dynatrace.maybank.co.id
+    curl -sv -o /dev/null https://dynatrace.maybank.co.id 2>&1 | egrep -i 'connected|issuer|HTTP/'
+
+    Jika error sertifikat, pasang internal CA:
+    cp <ca-internal>.crt /etc/pki/ca-trust/source/anchors/
+    update-ca-trust
+
+A4. Download installer
+    cd /tmp
+    curl -fSL -o Dynatrace-OneAgent-Linux.sh \
+      -H "Authorization: Api-Token ${DT_TOKEN}" \
+      "${DT_URL}/api/v1/deployment/installer/agent/unix/default/latest?arch=x86&flavor=default"
+
+    head -3 Dynatrace-OneAgent-Linux.sh    # harus script shell, bukan HTML
+
+A5. Verifikasi signature (ca.dynatrace.com perlu lewat proxy)
+    curl -fsSLO -x http://proxyzs.maybank.co.id:9443 \
+      https://ca.dynatrace.com/dt-root.cert.pem
+
+    ( echo 'Content-Type: multipart/signed; protocol="application/x-pkcs7-signature"; micalg="sha-256"; boundary="--SIGNED-INSTALLER"'; echo; echo; echo '----SIGNED-INSTALLER'; cat Dynatrace-OneAgent-Linux.sh ) \
+      | openssl cms -verify -CAfile dt-root.cert.pem > /dev/null
+
+    Harus muncul "Verification successful". Jika gagal, JANGAN install.
+
+A6. Install
+    sudo /bin/sh Dynatrace-OneAgent-Linux.sh \
+      --set-monitoring-mode=fullstack \
+      --set-app-log-content-access=true \
+      --set-host-group="${HOST_GROUP}" \
+      --set-network-zone="${NET_ZONE}"
+
+    Opsional:
+      --set-monitoring-mode=infra-only          (tanpa APM)
+      --set-server=https://<activegate>:9999/communication
+      --set-proxy=<proxy:port>                  (hanya jika wajib proxy)
+
+A7. Verifikasi
+    systemctl status oneagent
+    OACTL=/opt/dynatrace/oneagent/agent/tools/oneagentctl
+    sudo $OACTL --get-server
+    sudo $OACTL --get-host-group
+    sudo $OACTL --get-monitoring-mode
+    ls /var/log/dynatrace/oneagent/
+    unset DT_TOKEN
+
+    Lalu RESTART aplikasi (JVM, web server, dll) agar ter-inject,
+    dan cek host di UI Dynatrace.
+
+A8. Uninstall
+    sudo /opt/dynatrace/oneagent/agent/uninstall.sh
+
+##################################################################
+# B. OPENSHIFT (Dynatrace Operator, mode classicFullStack)
+##################################################################
+
+Catatan mode:
+    - classicFullStack: tidak butuh CSI driver, cocok dengan Operator
+      dari OperatorHub. Image dari built-in registry Dynatrace akan
+      EOL 1 Juli 2028.
+    - cloudNativeFullStack: arah ke depan, tetapi butuh CSI driver
+      (atau image volume: Kubernetes 1.35+ dan Operator 1.11+).
+    - Di cluster DR CaaS sudah ada DynaKube "dr-caas"
+      (applicationMonitoring). Pindah ke full stack = ganti DynaKube
+      tersebut, JANGAN tambah DynaKube kedua untuk node yang sama.
+      Lakukan di change window.
+
+B1. Prasyarat
+    - cluster-admin
+    - Node bisa akses dynatrace.maybank.co.id (pull image OneAgent)
+    - API token untuk Operator
+
+B2. Install Operator (lewati jika sudah ada)
+    oc new-project dynatrace
+    Console > OperatorHub > "Dynatrace Operator" > Install
+    > namespace: dynatrace
+    oc -n dynatrace get csv,pods
+
+B3. Secret token (nama = nama DynaKube; lewati jika sudah ada)
+    read -rsp "API token: " API_TOKEN; echo
+    oc -n dynatrace create secret generic <nama-dynakube> \
+      --from-literal=apiToken="${API_TOKEN}"
+    unset API_TOKEN
+
+B4. Backup konfigurasi lama
+    oc -n dynatrace get dynakube
+    oc -n dynatrace get dynakube <nama-lama> -o yaml > dynakube-backup.yaml
+
+B5. Buat dynakube-fullstack.yaml
+------------------------------------------------------------------
+apiVersion: dynatrace.com/v1beta6
+kind: DynaKube
+metadata:
+  name: <nama-dynakube>          # contoh: dr-caas
+  namespace: dynatrace
+spec:
+  apiUrl: https://dynatrace.maybank.co.id/e/<ENV-ID>/api
+  networkZone: <network-zone>    # contoh: dr-caas
+  oneAgent:
+    hostGroup: <host-group>      # contoh: dr-caas
+    classicFullStack:
+      tolerations:
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/infra
+          operator: Exists
+          effect: NoSchedule
+  activeGate:
+    capabilities:
+      - routing
+      - kubernetes-monitoring
+------------------------------------------------------------------
+    Cek dulu versi API: oc explain dynakube | head
+    Samakan setting lain (proxy, trustedCAs, resources, customPullSecret,
+    image ActiveGate) dengan dynakube-backup.yaml.
+
+B6. Apply
+    oc apply --dry-run=server -f dynakube-fullstack.yaml
+    # hanya jika nama baru berbeda dari yang lama:
+    #   oc -n dynatrace delete dynakube <nama-lama>
+    oc apply -f dynakube-fullstack.yaml
+    # jika ditolak karena mode ganda (applicationMonitoring masih ada):
+    #   oc -n dynatrace delete dynakube <nama-lama>  lalu apply lagi
+
+B7. Verifikasi
+    oc -n dynatrace get dynakube
+    oc -n dynatrace get pods -o wide      # 1 pod oneagent per node
+    oc -n dynatrace get ds
+    oc -n dynatrace get events --sort-by=.lastTimestamp | tail -20
+    oc -n dynatrace logs deploy/dynatrace-operator --tail=50
+
+B8. Restart aplikasi agar ter-inject (setelah pod OneAgent Ready)
+    oc -n <namespace-app> rollout restart deploy/<app>
+
+B9. Troubleshooting
+    - ImagePullBackOff : cek firewall/CA dari node ke Managed
+    - Error SCC        : oc -n dynatrace describe ds <nama>-oneagent
+    - Pod Pending      : cek taint node, sesuaikan tolerations
+    - TLS error        : tambahkan internal CA via spec.trustedCAs
+
+B10. Rollback
+    oc -n dynatrace delete dynakube <nama-dynakube>
+    # edit dynakube-backup.yaml dulu: hapus status, resourceVersion,
+    # uid, creationTimestamp, generation
+    oc apply -f dynakube-backup.yaml
+    (restart aplikasi lagi)

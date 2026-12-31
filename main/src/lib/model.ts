@@ -69,6 +69,8 @@ export const titles: Record<string, string> = {
   projects: "Projects",
   documents: "Document Center",
   incidents: "Incident Center",
+  meetings: "Meeting Center",
+  audit: "Infrastructure Audit Trail",
   wiki: "Wiki",
   license: "License",
   server: "Server Inventory",

@@ -15,7 +15,7 @@ function xmlText(b:Buffer){const s=new TextDecoder('utf-8',{fatal:true}).decode(
 function attrs(tag:string){const out=new Map<string,string>();const source=tag.replace(/^<[^\s/>]+/,'').replace(/\/?\s*>$/,'');let rest=source;const re=/^\s+([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/;while(rest.trim()){const m=re.exec(rest);if(!m||out.has(m[1]))throw Error('Unsupported XML attributes');out.set(m[1],m[2]??m[3]);rest=rest.slice(m[0].length);}return out;}
 function targetPath(v:string){if(!/^embeddings\/[A-Za-z0-9_.-]+$/.test(v)||v.split('/').some(p=>p==='.'||p==='..'))throw Error('Unsupported embedding target');return 'word/'+v;}
 export type OleBinding={marker:string;relationship:string;attachment:EmbeddedAttachment};
-export function prepareOlePilot(source:Uint8Array,namespace:string){
+function inspectOle(source:Uint8Array,namespace:string){
  checkOfficeZip(source,'docx');const entries=readZip(source);const docPart=entries.get('word/document.xml'),relPart=entries.get('word/_rels/document.xml.rels');if(!docPart||!relPart)throw Error('Document has no relationships');
  const xml=xmlText(docPart()),rels=xmlText(relPart());const root=/<w:document\b[^>]*>/.exec(xml)?.[0],relRoot=/<Relationships\b[^>]*>/.exec(rels)?.[0];if(!root||!relRoot)throw Error('Unsupported OOXML namespaces');
  const ra=attrs(root);if(ra.get('xmlns:w')!==W||ra.get('xmlns:r')!==R||ra.get('xmlns:o')!==O||attrs(relRoot).get('xmlns')!==P)throw Error('Unsupported OOXML namespaces');
@@ -36,6 +36,11 @@ export function prepareOlePilot(source:Uint8Array,namespace:string){
  if(!bindings.length)throw Error('No supported embedded Word or MSG icons found');
  // Pre-existing marker text is never trusted. A source marker anywhere in document XML rejects the pilot.
  if(/DIWorkspace\.Ole\.X/i.test(xml))throw Error('Source already contains pilot markers');
+ return {entries,tagged,bindings,originalDigest};
+}
+export function inspectOleBindings(source:Uint8Array,namespace:string){return inspectOle(source,namespace).bindings;}
+export function prepareOlePilot(source:Uint8Array,namespace:string){
+ const {entries,tagged,bindings,originalDigest}=inspectOle(source,namespace);
  const parts:Record<string,Uint8Array>=Object.create(null);for(const [name,read] of entries)parts[name]=name==='word/document.xml'?Buffer.from(tagged):read();
  const bytes=writeZip(parts);if(bytes.byteLength>MAX)throw Error('Pilot copy exceeds Office size limit');checkOfficeZip(bytes,'docx');return {bytes,bindings,originalDigest};
 }

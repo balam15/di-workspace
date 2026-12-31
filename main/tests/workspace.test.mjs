@@ -19,7 +19,44 @@ test('workspace migration adds tables inside existing startup lock',()=>{
  const code=readFileSync('scripts/bootstrap.mjs','utf8'); const lock=code.indexOf('pg_advisory_xact_lock'); const ddl=code.indexOf('CREATE TABLE IF NOT EXISTS public.workspace_projects');assert.ok(lock>=0&&ddl>lock);
  for(const table of ['workspace_projects','workspace_files','workspace_versions'])assert.ok(code.includes('CREATE TABLE IF NOT EXISTS public.'+table));
 });
-test('report prints dedicated sections and full dataset',()=>{
- const code=readFileSync('src/components/AppShell.tsx','utf8');for(const [n,title] of [['01','Executive summary'],['02','Action Center'],['03','Monitoring & data quality'],['04','Infrastructure distribution'],['05','Project & application distribution'],['06','Inventory detail']])assert.ok(code.includes(`sheet("${n}","${title}"`));assert.ok(code.includes('rows:dataset,preview:true'));
- const css=readFileSync('src/app/globals.css','utf8');assert.ok(css.includes('break-before:page'));assert.ok(css.includes('height:348px'));
+test('report prints dedicated sections and full dataset', async () => {
+  // RC9 intentionally consolidates six legacy sheets into four.
+  const { readFileSync: readReportFile } = await import('node:fs');
+  const { default: verify } = await import('node:assert/strict');
+  const read = (path) => readReportFile(new URL('../' + path, import.meta.url), 'utf8');
+  const code = read('src/components/AppShell.tsx');
+  const css = read('src/app/globals.css');
+  const start = code.indexOf('  function Report() {');
+  const end = code.indexOf('\n  function ToolsView()', start);
+  verify.ok(start >= 0 && end > start, 'Report component must exist');
+  const report = code.slice(start, end);
+  verify.deepEqual([...report.matchAll(/\bsheet\("(\d{2})","([^"]+)"/g)].map(m => [m[1], m[2]]), [
+    ['01', 'Executive summary & actions'],
+    ['02', 'Monitoring & data quality'],
+    ['03', 'Inventory distribution'],
+    ['04', 'Inventory detail'],
+  ], 'All four RC9 sections must exist exactly once and in order');
+  verify.match(report, /Print summary \(01–03\)/);
+  verify.match(report, /Print detail \(04\)/);
+  verify.match(report, /setReportPrint\("summary"\)/);
+  verify.match(report, /setReportPrint\("detail"\)/);
+  verify.match(report, /reportPrint \? " print-" \+ reportPrint/);
+  verify.match(code, /window\.addEventListener\("afterprint", done\)/);
+  verify.match(code, /const done = \(\) => \{document.title=originalTitle;setReportPrint\(null\);\}/);
+  verify.match(code, /requestAnimationFrame\(\(\) => window\.print\(\)\)/);
+  verify.match(css, /\.report-book\.print-summary\s+\.report-sheet\.sheet-04\s*\{\s*display:none!important/);
+  verify.match(css, /\.report-book\.print-detail\s+\.report-sheet:not\(\.sheet-04\)\s*\{\s*display:none!important/);
+  verify.match(css, /\.report-book\.print-detail\s+\.report-sheet\.sheet-04\s*\{\s*break-before:auto!important/);
+  verify.match(css, /\.report-book\s+\.report-screen-only\s*\{\s*display:none!important/);
+  verify.match(css, /\.report-book\s+\.report-print-only\s*\{\s*display:block!important/);
+  verify.match(report, /const dataset = sortedRows\(reportType,filtered\(reportType\)\)/);
+  verify.match(report, /className="report-screen-only"><PagedRows rows=\{dataset\}/);
+  verify.match(report, /className="report-print-only">\{DataTable\(\{k:reportType,rows:dataset,preview:true,columns:detailCols\}\)\}/);
+  verify.match(report, /exportCSV\(reportType,dataset\)/);
+  verify.match(code, /const rows = scopeRows\?\?sortedRows\(k, filtered\(k\)\)/);
+  verify.match(code, /\.\.\.rows\.map\(\(r\) => keys\.map/);
+  verify.match(report, /Key findings &amp; recommended actions/);
+  verify.match(report, /<ManagementCoverage rows=\{a\}/);
+  verify.match(report, /<ManagementPortfolio rows=\{a\}/);
+  verify.doesNotMatch(report, /label="Recorded (?:vCPU|memory)"/);
 });

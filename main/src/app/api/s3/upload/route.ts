@@ -1,3 +1,4 @@
+import { setInventoryAuditActor } from "@/lib/inventory-audit";
 import { NextResponse } from "next/server";
 import { certificateInfo } from "@/lib/certificate-inventory";
 import { validateSSLFile } from "@/lib/ssl-file";
@@ -58,14 +59,14 @@ export async function POST(req: Request) {
   const statusField = scope.replace("ssl/", "");
   const derived = info ? { certificateInfo:info, cn:info.cn, expiry:info.expiry, type:info.type } : {};
   const detectedEndpoint = info?.detectedEndpoint ?? "";
-  const rows = await prisma.$queryRaw<Array<{ data: unknown }>>`
+  const rows = await prisma.$transaction(async tx => { await setInventoryAuditActor(tx,g.user); return tx.$queryRaw<Array<{ data: unknown }>>`
     UPDATE public.ssl_certs
     SET data = jsonb_set(data, ARRAY[${field}]::text[], ${JSON.stringify(metadata)}::jsonb, true) || jsonb_build_object(${statusField}::text, 'Stored') || ${JSON.stringify(derived)}::jsonb ||
         CASE WHEN ${Boolean(info)} AND (COALESCE(btrim(data->>'dns'),'')='' OR data->>'dns'=data->'certificateInfo'->>'detectedEndpoint') THEN jsonb_build_object('dns',${detectedEndpoint}::text) ELSE '{}'::jsonb END,
         expiry=CASE WHEN ${Boolean(info)} THEN ${info?.expiry ?? null}::text ELSE expiry END,
         "updatedAt" = CURRENT_TIMESTAMP
     WHERE id = ${recordId} RETURNING data
-  `;
+  `; });
   if (rows.length !== 1) return NextResponse.json({ error: "SSL record removed; uploaded object retained for review." }, { status: 409 });
   console.info(JSON.stringify({ event: "ssl-upload", actor: g.user.id, recordId, scope, objectKey: key }));
   return NextResponse.json({

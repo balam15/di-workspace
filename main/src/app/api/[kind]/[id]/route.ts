@@ -11,7 +11,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ kind: string; i
   const { kind, id } = await ctx.params;
   if (!isKind(kind)) return NextResponse.json({ error: "Unknown dataset" }, { status: 404 });
   const body = await req.json();
-  try { const saved = await update(kind, id, body);
+  try { const saved = await update(kind, id, body, g.user);
   return NextResponse.json(saved); } catch(e) { if(e instanceof ProjectError) return NextResponse.json({error:e.message},{status:400}); throw e; }
 }
 
@@ -20,6 +20,6 @@ export async function DELETE(_req: Request, ctx: { params: Promise<{ kind: strin
   if (!g.ok) return g.res;
   const { kind, id } = await ctx.params;
   if (!isKind(kind)) return NextResponse.json({ error: "Unknown dataset" }, { status: 404 });
-  await remove(kind, id);
+  await remove(kind, id, g.user);
   return NextResponse.json({ ok: true });
 }

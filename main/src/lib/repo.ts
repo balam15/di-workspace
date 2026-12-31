@@ -1,5 +1,6 @@
 import { allocateContainerNetworks, containerRuntime } from "@/lib/container-network";
 import { canonicalProject, ProjectError } from "@/lib/project-directory";
+import { setInventoryAuditActor, type AuditActor } from "@/lib/inventory-audit";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 
@@ -40,8 +41,8 @@ function promoted(kind: Kind, r: Rec): Record<string, string | null> {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function delegate(kind: Kind): any {
-  return { servers: prisma.server, licenses: prisma.license, ssl: prisma.ssl, proxy: prisma.proxy }[kind];
+function delegate(kind: Kind, db: Prisma.TransactionClient = prisma): any {
+  return { servers: db.server, licenses: db.license, ssl: db.ssl, proxy: db.proxy }[kind];
 }
 
 export function isKind(x: string): x is Kind {
@@ -53,13 +54,14 @@ export async function list(kind: Kind): Promise<Rec[]> {
   return rows.map((row: { data: Rec }) => kind === "servers" ? mergeLegacyPlatform({...row.data}) : row.data);
 }
 
-export async function create(kind: Kind, rec: Rec): Promise<Rec> {
+export async function create(kind: Kind, rec: Rec, actor: AuditActor): Promise<Rec> {
   const prefix = kind === "ssl" ? "ssl" : kind === "servers" ? "server" : kind === "licenses" ? "license" : "proxy";
   const id = rec.id && String(rec.id).length ? String(rec.id) : `${prefix}-${crypto.randomUUID()}`;
   const data = { ...rec, id, project: await canonicalProject(rec.project) } as Rec;
   if (kind === "ssl") for (const f of ["file_cert", "file_key", "file_csr", "certificateInfo"]) delete data[f];
   if (kind === "servers") mergeLegacyPlatform(data);
   if (kind === "servers") return prisma.$transaction(async tx => {
+    await setInventoryAuditActor(tx,actor);
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('di-inventory-network-allocation',0))`;
     const rows = await tx.server.findMany({select:{data:true}});
     delete data.networkAuto;
@@ -68,17 +70,18 @@ export async function create(kind: Kind, rec: Rec): Promise<Rec> {
     await tx.server.create({data:{id,...promoted("servers",record),data:record as Prisma.InputJsonValue}});
     return record;
   });
-  await delegate(kind).create({ data: { id, ...promoted(kind, data), data: data as Prisma.InputJsonValue } });
-  return data;
+  return prisma.$transaction(async tx => { await setInventoryAuditActor(tx,actor); await delegate(kind,tx).create({ data: { id, ...promoted(kind, data), data: data as Prisma.InputJsonValue } }); return data; });
 }
 
-export async function update(kind: Kind, id: string, rec: Rec): Promise<Rec> {
+export async function update(kind: Kind, id: string, rec: Rec, actor: AuditActor): Promise<Rec> {
   const data = { ...rec, id, project: await canonicalProject(rec.project) } as Rec;
   if (kind === "ssl") {
     for (const f of ["file_cert", "file_key", "file_csr", "certificateInfo"]) delete data[f];
     // Merge only allowed metadata from the stored row, atomically with inventory edit.
     const cols = promoted(kind, data);
-    const rows = await prisma.$queryRaw<Array<{ data: Rec }>>`
+    return prisma.$transaction(async tx => {
+    await setInventoryAuditActor(tx,actor);
+    const rows = await tx.$queryRaw<Array<{ data: Rec }>>`
       UPDATE public.ssl_certs SET data = ${JSON.stringify(data)}::jsonb ||
         (SELECT COALESCE(jsonb_object_agg(k,v), '{}'::jsonb) FROM jsonb_each(public.ssl_certs.data) AS x(k,v) WHERE k IN ('file_cert','file_key','file_csr','certificateInfo')) ||
         CASE WHEN jsonb_typeof(public.ssl_certs.data->'certificateInfo')='object' THEN jsonb_build_object('cn',public.ssl_certs.data->'certificateInfo'->'cn','type',public.ssl_certs.data->'certificateInfo'->'type','expiry',public.ssl_certs.data->'certificateInfo'->'expiry') ELSE '{}'::jsonb END ||
@@ -88,9 +91,11 @@ export async function update(kind: Kind, id: string, rec: Rec): Promise<Rec> {
     `;
     if (!rows.length) throw new Error("SSL record not found");
     return rows[0].data;
+    });
   }
   if (kind === "servers") mergeLegacyPlatform(data);
   if (kind === "servers") return prisma.$transaction(async tx => {
+    await setInventoryAuditActor(tx,actor);
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('di-inventory-network-allocation',0))`;
     const current=await tx.server.findUnique({where:{id},select:{data:true}});
     if(!current)throw new ProjectError("Server record no longer exists.");
@@ -102,10 +107,9 @@ export async function update(kind: Kind, id: string, rec: Rec): Promise<Rec> {
     await tx.server.update({where:{id},data:{...promoted("servers",record),data:record as Prisma.InputJsonValue}});
     return record;
   });
-  await delegate(kind).update({ where: { id }, data: { ...promoted(kind, data), data: data as Prisma.InputJsonValue } });
-  return data;
+  return prisma.$transaction(async tx => { await setInventoryAuditActor(tx,actor); await delegate(kind,tx).update({ where: { id }, data: { ...promoted(kind, data), data: data as Prisma.InputJsonValue } }); return data; });
 }
 
-export async function remove(kind: Kind, id: string): Promise<void> {
-  await delegate(kind).delete({ where: { id } });
+export async function remove(kind: Kind, id: string, actor: AuditActor): Promise<void> {
+  await prisma.$transaction(async tx => { await setInventoryAuditActor(tx,actor); await delegate(kind,tx).delete({ where: { id } }); });
 }

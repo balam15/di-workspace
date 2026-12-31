@@ -19,6 +19,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ kind: string }
   const { kind } = await ctx.params;
   if (!isKind(kind)) return NextResponse.json({ error: "Unknown dataset" }, { status: 404 });
   const body = await req.json();
-  try { const saved = await create(kind, body);
+  try { const saved = await create(kind, body, g.user);
   return NextResponse.json(saved, { status: 201 }); } catch(e) { if(e instanceof ProjectError) return NextResponse.json({error:e.message},{status:400}); throw e; }
 }

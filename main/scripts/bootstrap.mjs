@@ -88,6 +88,68 @@ async function main() {
     await tx.$queryRawUnsafe("SELECT 1 FROM pg_advisory_xact_lock(13002612)");
     await tx.$executeRawUnsafe('SET LOCAL search_path TO public');
     await ensureSchema(tx);
+    // RC10: additive operational tables, installed under the existing startup lock.
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.di_inventory_audit (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+      actor_id text, actor text NOT NULL, dataset text NOT NULL, record_id text NOT NULL, record_label text NOT NULL,
+      operation text NOT NULL CHECK(operation IN ('INSERT','UPDATE','DELETE')),
+      before_values jsonb NOT NULL, after_values jsonb NOT NULL)`);
+    await tx.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS di_inventory_audit_lookup ON public.di_inventory_audit(dataset,record_id,id DESC)`);
+    await tx.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION public.di_inventory_audit_capture() RETURNS trigger LANGUAGE plpgsql AS $$
+      DECLARE a jsonb := '{}'::jsonb; b jsonb := '{}'::jsonb; av jsonb := '{}'::jsonb; bv jsonb := '{}'::jsonb;
+      k text; rid text; fields text[];
+      BEGIN
+        IF TG_OP <> 'INSERT' THEN a := COALESCE(OLD.data,'{}'::jsonb); rid := OLD.id; END IF;
+        IF TG_OP <> 'DELETE' THEN b := COALESCE(NEW.data,'{}'::jsonb); rid := NEW.id; END IF;
+        IF TG_OP = 'UPDATE' AND a IS NOT DISTINCT FROM b THEN RETURN NEW; END IF;
+        fields := CASE TG_TABLE_NAME
+          WHEN 'servers' THEN ARRAY['host','app','project','env','ip','platform','virtualization','os','cpu','memory','disk','status','monitoringTools','monitoringStatus','owner','resourceType','instance','docker0','docker_gwbridge','docker_swarm','docker_ingress']
+          WHEN 'licenses' THEN ARRAY['app','project','env','type','quantity','expiry','vendor','owner','pic','update','status']
+          WHEN 'ssl_certs' THEN ARRAY['app','project','env','enabled','cn','type','expiry','pic','cert','key','csr','file_cert','file_key','file_csr','certificateInfo']
+          ELSE ARRAY['name','app','project','env','sourceIP','sourceNAT','destIP','destNAT','protocol','port','type','status'] END;
+        FOREACH k IN ARRAY fields LOOP
+          IF a->k IS DISTINCT FROM b->k THEN
+            IF k IN ('file_cert','file_key','file_csr','certificateInfo') THEN
+              av := av || jsonb_build_object(k,CASE WHEN a ? k THEN '[metadata present]' ELSE '[not present]' END);
+              bv := bv || jsonb_build_object(k,CASE WHEN b ? k THEN '[metadata changed/present]' ELSE '[not present]' END);
+            ELSIF k = 'monitoringTools' THEN
+              av := av || jsonb_build_object(k,CASE WHEN jsonb_typeof(a->k)='array' THEN (SELECT COALESCE(jsonb_agg(x ORDER BY x),'[]'::jsonb) FROM jsonb_array_elements_text(a->k) AS t(x) WHERE x IN ('prometheus','dynatrace','manageengine','grafana','zabbix','elastic')) ELSE 'null'::jsonb END);
+              bv := bv || jsonb_build_object(k,CASE WHEN jsonb_typeof(b->k)='array' THEN (SELECT COALESCE(jsonb_agg(x ORDER BY x),'[]'::jsonb) FROM jsonb_array_elements_text(b->k) AS t(x) WHERE x IN ('prometheus','dynatrace','manageengine','grafana','zabbix','elastic')) ELSE 'null'::jsonb END);
+            ELSIF k IN ('key','cert','csr') THEN
+              av := av || jsonb_build_object(k,CASE WHEN a->>k IN ('Unverified','Stored','Not stored') THEN a->>k ELSE '[status omitted]' END);
+              bv := bv || jsonb_build_object(k,CASE WHEN b->>k IN ('Unverified','Stored','Not stored') THEN b->>k ELSE '[status omitted]' END);
+            ELSE
+              -- Persist only bounded scalar values. Never persist arbitrary JSON, notes, credentials, file references or binary data.
+              av := av || jsonb_build_object(k,CASE WHEN jsonb_typeof(a->k) IN ('string','number','boolean') THEN left(a->>k,512) WHEN a ? k THEN '[structured value]' ELSE NULL END);
+              bv := bv || jsonb_build_object(k,CASE WHEN jsonb_typeof(b->k) IN ('string','number','boolean') THEN left(b->>k,512) WHEN b ? k THEN '[structured value changed]' ELSE NULL END);
+            END IF;
+          END IF;
+        END LOOP;
+        INSERT INTO public.di_inventory_audit(actor_id,actor,dataset,record_id,record_label,operation,before_values,after_values)
+        VALUES(NULLIF(current_setting('di.audit_actor_id',true),''),COALESCE(NULLIF(current_setting('di.audit_actor',true),''),'Unattributed database change'),TG_TABLE_NAME,rid,left(COALESCE(b->>'host',a->>'host',b->>'app',a->>'app',b->>'name',a->>'name',rid),160),TG_OP,av,bv);
+        IF TG_OP='DELETE' THEN RETURN OLD; END IF; RETURN NEW;
+      END; $$`);
+    for (const table of ['servers','licenses','ssl_certs','proxies']) {
+      await tx.$executeRawUnsafe(`CREATE OR REPLACE TRIGGER di_inventory_audit_trigger AFTER INSERT OR UPDATE OR DELETE ON public.${table} FOR EACH ROW EXECUTE FUNCTION public.di_inventory_audit_capture()`);
+    }
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.di_meetings (
+      id text PRIMARY KEY, title text NOT NULL, meeting_date date NOT NULL, kind text NOT NULL,
+      attendees text NOT NULL DEFAULT '', raw_notes text NOT NULL DEFAULT '', mom text NOT NULL DEFAULT '',
+      state text NOT NULL DEFAULT 'Draft' CHECK(state IN ('Draft','Final')), revision integer NOT NULL DEFAULT 1,
+      created_by text NOT NULL, updated_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`);
+    await tx.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS di_meetings_date ON public.di_meetings(meeting_date DESC,id)`);
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.di_meeting_actions (
+      id text PRIMARY KEY, meeting_id text NOT NULL REFERENCES public.di_meetings(id), project text NOT NULL DEFAULT '',
+      task text NOT NULL, pic text NOT NULL DEFAULT '', due_date date, priority text NOT NULL CHECK(priority IN ('High','Medium','Low')),
+      status text NOT NULL CHECK(status IN ('Open','In Progress','Blocked','Completed')), blocker text NOT NULL DEFAULT '',
+      revision integer NOT NULL DEFAULT 1, created_by text NOT NULL, updated_by text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`);
+    await tx.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS di_meeting_actions_status ON public.di_meeting_actions(status,due_date,id)`);
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.di_meeting_history (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, entity text NOT NULL, entity_id text NOT NULL,
+      revision integer NOT NULL, actor text NOT NULL, occurred_at timestamptz NOT NULL DEFAULT now(),
+      snapshot jsonb NOT NULL, UNIQUE(entity,entity_id,revision))`);
+
     // Additive workspace schema; existing inventory models and data stay untouched.
     await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_projects (
       name text PRIMARY KEY, owner text NOT NULL DEFAULT '', description text NOT NULL DEFAULT '',

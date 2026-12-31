@@ -38,18 +38,15 @@ export function Stat({
   );
 }
 
-export function Bars({ items }: { items: [string, number][] }) {
+export function Bars({ items, onSelect }: { items: [string, number][]; onSelect?: (label:string)=>void }) {
   const max = Math.max(1, ...items.map((x) => x[1]));
   if (!items.length) return <div className="empty">No data</div>;
   return (
     <>
-      {items.map(([k, n], i) => (
-        <div className="barrow" key={i}>
-          <span title={k}>{k}</span>
-          <svg className="distribution-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="8" rx="2" fill="#e7ebef"/><rect width={n / max * 100} height="8" rx="2" fill="#b8a04d"/></svg>
-          <b className="right">{fmt(n)}</b>
-        </div>
-      ))}
+      {items.map(([k, n], i) => {
+        const row=<><span title={k}>{k}</span><svg className="distribution-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="8" rx="2" fill="#e7ebef"/><rect width={n / max * 100} height="8" rx="2" fill="#b8a04d"/></svg><b className="right">{fmt(n)}</b></>;
+        return onSelect?<button type="button" className="barrow chart-row-button" key={i} aria-label={`View ${k}: ${n} records`} onClick={()=>onSelect(k)}>{row}</button>:<div className="barrow" key={i}>{row}</div>;
+      })}
     </>
   );
 }
@@ -58,7 +55,7 @@ const DONUT_COLORS: Record<string, string> = {
   Active: "#28a467", Expired: "#dc4b42", "Expiring soon": "#e6ae22", Unknown: "#a6afb8", "No SSL": "#d9dee3",
 };
 
-export function Donut({ counts }: { counts: Record<string, number> }) {
+export function Donut({ counts, onSelect }: { counts: Record<string, number>; onSelect?: (label:string)=>void }) {
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   let pos = 0;
   const segments = Object.entries(counts).filter(([,n])=>n>0).map(([k, n]) => {
@@ -69,16 +66,16 @@ export function Donut({ counts }: { counts: Record<string, number> }) {
   });
   return (
     <div className="donutarea">
-      <svg className="report-donut" viewBox="0 0 112 112" role="img" aria-label={`${total} records`}>
+      <svg className="report-donut" viewBox="0 0 112 112" role={onSelect?"group":"img"} aria-label={`${total} records`}>
         <circle cx="56" cy="56" r="44" fill="none" stroke="#e7ebef" strokeWidth="13" />
-        {segments.map(({k,start,length})=><circle key={k} cx="56" cy="56" r="44" fill="none" stroke={DONUT_COLORS[k] || "#8292a3"} strokeWidth="13" pathLength="100" strokeDasharray={`${length} ${100-length}`} strokeDashoffset={-start} transform="rotate(-90 56 56)"/>)}
+        {segments.map(({k,start,length})=><circle key={k} role={onSelect?"button":undefined} tabIndex={onSelect?0:undefined} aria-label={onSelect?`View ${k} records`:undefined} className={onSelect?"donut-click":undefined} onClick={onSelect?()=>onSelect(k):undefined} onKeyDown={onSelect?e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();onSelect(k);}}:undefined} cx="56" cy="56" r="44" fill="none" stroke={DONUT_COLORS[k] || "#8292a3"} strokeWidth="13" pathLength="100" strokeDasharray={`${length} ${100-length}`} strokeDashoffset={-start} transform="rotate(-90 56 56)"/>)}
         <text x="56" y="54" textAnchor="middle" fontSize="20" fontWeight="bold" fill="#20262d">{total}</text><text x="56" y="69" textAnchor="middle" fontSize="10" fill="#687480">records</text>
       </svg>
       <div className="legend">
         {Object.entries(counts).map(([k, n]) => (
           <span key={k}>
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="4.5" fill={DONUT_COLORS[k] || "#8292a3"}/></svg> 
-            {k} · <b>{n}</b>
+            {onSelect ? <button className="link chart-link" onClick={()=>onSelect(k)}>{k} · <b>{n}</b></button> : <>{k} · <b>{n}</b></>}
           </span>
         ))}
       </div>
@@ -87,23 +84,23 @@ export function Donut({ counts }: { counts: Record<string, number> }) {
 }
 
 export function Charts({
-  serverRows, licenseCounts, sslCounts,
+  serverRows, licenseCounts, sslCounts, onEnvironment, onLicense, onSsl,
 }: {
-  serverRows: Rec[]; licenseCounts: Record<string, number>; sslCounts: Record<string, number>;
+  serverRows: Rec[]; licenseCounts: Record<string, number>; sslCounts: Record<string, number>; onEnvironment?: (label:string)=>void; onLicense?: (label:string)=>void; onSsl?: (label:string)=>void;
 }) {
   return (
     <div className="chartgrid">
       <div className="chart">
         <h3>Resources by environment</h3>
-        <Bars items={group(serverRows, "env").slice(0, 9)} />
+        <Bars items={group(serverRows, "env").slice(0, 9)} onSelect={onEnvironment} />
       </div>
       <div className="chart">
         <h3>License lifecycle</h3>
-        <Donut counts={licenseCounts} />
+        <Donut counts={licenseCounts} onSelect={onLicense} />
       </div>
       <div className="chart">
         <h3>SSL lifecycle</h3>
-        <Donut counts={sslCounts} />
+        <Donut counts={sslCounts} onSelect={onSsl} />
       </div>
     </div>
   );

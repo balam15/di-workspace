@@ -13,7 +13,7 @@ const OS: readonly Rule[] = [
   [/\bdebian\b/i, "debian", "Debian"],
   [/\bfedora\b/i, "fedora", "Fedora"],
   [/\balpine\b/i, "alpine", "Alpine Linux"],
-  [/\bamazon linux\b/i, "amazon-linux", "Amazon Linux"],
+  [/\b(?:amazon\s*linux|amzn(?:2|2023|2027)|al2023|al2027|al2)\b/i, "amazon-linux", "Amazon Linux"],
   [/\b(?:aix|ibm aix)\b/i, "aix", "AIX"],
   [/\b(?:solaris|sunos)\b/i, "solaris", "Solaris"],
   [/\b(?:macos|mac os|os x)\b/i, "macos", "macOS"],

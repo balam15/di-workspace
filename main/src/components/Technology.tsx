@@ -6,6 +6,8 @@ import { type Rec, fmt } from "@/lib/model";
 
 export function TechnologyLogo({ value, kind, size = 16 }: { value: unknown; kind: TechnologyKind; size?: number }) {
   const { icon } = technology(kind === "platform" ? platformParts(value)[0] : value, kind);
+  if (icon === "oracle-linux") return <img className="technology-logo" src={appPath("/icons/technology/oracle-linux-provided.png")} alt="" width={size} height={size} draggable={false} />;
+  if (icon === "amazon-linux" && !Object.hasOwn(assets, icon)) return <img className="technology-logo" src={appPath("/icons/technology/amazon-linux-badge.svg")} alt="" title="Amazon Linux · local identifier" width={size} height={size} draggable={false} />;
   if (!icon || !Object.hasOwn(assets, icon)) return null;
   // Local, allowlisted SVG paths only; <img> keeps SVG out of the document DOM.
   return <img className="technology-logo" src={appPath(`/icons/technology/${icon}.svg`)} alt="" width={size} height={size} draggable={false} />;
@@ -17,13 +19,13 @@ export function TechnologyLabel({ value, kind, size = 16 }: { value: unknown; ki
   return <span className="technology-label" title={text}><TechnologyLogo value={value} kind={kind} size={size} /><span className="technology-text">{text}</span></span>;
 }
 export type SummaryField = "os" | "platform" | "virtualization" | "project";
-export function TechnologySummary({ rows, onSelect, selected, report = false }: { rows: Rec[]; onSelect?: (field: SummaryField, label: string) => void; selected?: Partial<Record<SummaryField, string>>; report?: boolean }) {
+export function TechnologySummary({ rows, onSelect, selected, report = false, onViewAll }: { rows: Rec[]; onSelect?: (field: SummaryField, label: string) => void; selected?: Partial<Record<SummaryField, string>>; report?: boolean; onViewAll?: () => void }) {
   const fields = ["os", "platform", "virtualization", "project"] as const;
   return <div className={`technology-summary technology-summary-three technology-summary-four ${report ? "report-distributions" : "dashboard-distributions"}`}>{fields.map(field => {
     const kind = field === "os" ? "os" : "platform";
     const isProject = field === "project";
     const groups = isProject ? projectGroups(rows) : field === "platform" ? platformGroups(rows) : technologyGroups(rows, kind, field);
-    const visible = report && isProject ? groups.slice(0, 10) : groups;
+    const visible = report ? groups.slice(0, 6) : groups;
     return <section className="panel technology-panel" key={field}>
       <div className="panelhead"><h2>{field === "os" ? "Operating systems" : isProject ? "Projects" : field === "virtualization" ? "Server Type" : "Platforms"}</h2><span className="sub">{isProject ? `${fmt(groups.filter(([name]) => name !== "Unassigned").length)} projects · ` : ""}{fmt(rows.length)} resources{field==="platform"?" · multiple per resource":""}</span></div>
       <div className="technology-breakdown" >
@@ -34,7 +36,7 @@ export function TechnologySummary({ rows, onSelect, selected, report = false }: 
               <svg className="distribution-bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="6" rx="2" fill="#e7ebef"/><rect width={n / Math.max(1,rows.length)*100} height="6" rx="2" fill={active ? "#947000" : "#b8a04d"}/></svg><b className="num">{fmt(n)}</b></>;
             return onSelect ? <button type="button" key={label} className={`technology-row summary-filter ${active ? "active-filter" : ""}`} aria-pressed={active} title={`View ${label} resources (${n})`} onClick={()=>onSelect(field,label)}>{content}</button> : <div className="technology-row" key={label}>{content}</div>;
           })}
-          {visible.length < groups.length && <div className="sub">Top {visible.length} of {groups.length} projects · {fmt(groups.slice(visible.length).reduce((sum,[,n])=>sum+n,0))} other resources</div>}
+          {visible.length < groups.length && <div className="sub">Top {visible.length} of {groups.length} categories · {fmt(groups.slice(visible.length).reduce((sum,[,n])=>sum+n,0))} other {field === "platform" ? "memberships" : "records"}{onViewAll && <> · <button type="button" className="link" onClick={onViewAll}>View all records →</button></>}</div>}
         </>}
       </div>
     </section>;

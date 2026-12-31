@@ -1085,7 +1085,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
               {page === "dashboard" && Dashboard()}
               {page === "actions" && <><Head title="Action Center" description="Recorded lifecycle alerts and inventory quality"/>{ScopeBar()}{AlertPanel()}{CoveragePanel(filtered("server",false))}</>}
               {(page === "projects" || page === "documents") && <Workspace key={page} projectNames={projectNames} onDirectoryChange={refreshProjects} tools={tools} data={data} diagrams={diagrams} isAdmin={isAdmin} canEdit={canEdit} mode={page} query={query} initialProject={workspaceProject} onProject={setWorkspaceProject} activeTab={workspaceTab} onTab={setWorkspaceTab} location={route} onLocation={setters.setDetail} onNavigate={(destination,project)=>{clearFilters();nav(destination,true);setProjectFilter(project);}}/>}
-              {(page === "incidents" || page === "wiki") && <KnowledgeCenter key={page} mode={page === "incidents" ? "incident" : "wiki"} canEdit={canEdit} query={query} projects={projectNames} location={route} onLocation={setters.setDetail}/>}
+              {(page === "incidents" || page === "wiki") && <KnowledgeCenter key={page} mode={page === "incidents" ? "incident" : "wiki"} canEdit={canEdit} isAdmin={isAdmin} query={query} projects={projectNames} location={route} onLocation={setters.setDetail}/>}
               {page === "report" && Report()}
               {page === "settings" && SettingsView()}
               {page === "users" && UsersView()}

@@ -53,7 +53,7 @@ export async function POST(req:Request){const g=await guard('Editor');if(!g.ok)r
  try{
  const q=new URL(req.url).searchParams;
  const action=q.get('action');
- if(action==='delete'){const kind=kindOf(q.get('kind')),id=idOf(q.get('id')),revision=Number(q.get('revision'));if(!Number.isSafeInteger(revision)||revision<1)throw new EntryError('Revision required.');await prisma.$transaction(async tx=>{const entry=await getEntry(tx,id,kind,true);await access(tx,entry.project,g.user,true);if(entry.revision!==revision)throw new EntryError('Entry changed. Refresh before deleting.',409);await tx.$executeRaw`UPDATE public.workspace_knowledge SET deleted_at=now(),deleted_by=${g.user.username} WHERE id=${id}::bigint`;});return NextResponse.json({ok:true});}
+ if(action==='delete'){if(g.user.role!=='Admin')throw new EntryError('Only administrators can delete entries.',403);const kind=kindOf(q.get('kind')),id=idOf(q.get('id')),revision=Number(q.get('revision'));if(!Number.isSafeInteger(revision)||revision<1)throw new EntryError('Revision required.');await prisma.$transaction(async tx=>{const entry=await getEntry(tx,id,kind,true);await access(tx,entry.project,g.user,true);if(entry.revision!==revision)throw new EntryError('Entry changed. Refresh before deleting.',409);await tx.$executeRaw`UPDATE public.workspace_knowledge SET deleted_at=now(),deleted_by=${g.user.username} WHERE id=${id}::bigint`;});return NextResponse.json({ok:true});}
 
  if(action==='image-status'||action==='image-part'||action==='image-complete'){
   const kind=kindOf(q.get('kind')),project=q.get('project')||'',id=q.get('id')?idOf(q.get('id')):'',image=q.get('image')||'',username=g.user.username;

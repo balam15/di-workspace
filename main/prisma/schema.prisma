@@ -115,6 +115,7 @@ model Diagram {
 // Tools Portal — a launcher of links to internal tools (Jenkins, OCP CaaS, …).
 // logo holds an uploaded image as a data URL (base64) or "" (fallback initials).
 model Tool {
+  project   String?
   id        String   @id
   name      String
   url       String

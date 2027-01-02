@@ -42,7 +42,7 @@ export function duplicateIndex(rows:Rec[]):Map<Rec,DuplicateInfo> {
   return result;
 }
 const ACTION_KEYS=["unmonitored","conflict","staging","unknown","duplicate","os","capacity","class:unclassified","class:pending"] as const;
-export const QUALITY_FILTERS:Record<string,string>={...Object.fromEntries(Object.entries(RESOURCE_CLASSES).map(([k,v])=>['class:'+k,v])),actionable:'Resources requiring review',eligible:'Monitoring applicable',excluded:'Monitoring not applicable / pending',recorded:'Monitoring recorded',unmonitored:'Confirmed not monitored',unknown:'Monitoring unknown',duplicate:'Duplicate hostname',conflict:'Duplicate hostname · different IP',staging:'Staging IP',os:'Host OS incomplete',capacity:'Host capacity incomplete'};
+export const QUALITY_FILTERS:Record<string,string>={...Object.fromEntries(Object.entries(RESOURCE_CLASSES).map(([k,v])=>['class:'+k,v])),clear:'No flagged exceptions','os-complete':'Host OS complete','capacity-complete':'Host capacity complete','hostname-unique':'No recorded duplicate hostname','no-staging':'No recorded staging IP',classified:'Resource classified','actual-inventory':'Actual inventory','monitor-gap':'Monitoring unknown / not monitored','other-duplicate':'Other duplicate hostname',actionable:'Resources requiring review',eligible:'Monitoring applicable',excluded:'Monitoring not applicable / pending',recorded:'Monitoring recorded',unmonitored:'Confirmed not monitored',unknown:'Monitoring unknown',duplicate:'Duplicate hostname',conflict:'Duplicate hostname · different IP',staging:'Staging IP',os:'Host OS incomplete',capacity:'Host capacity incomplete'};
 export function qualityMatches(r:Rec, filter:string, duplicates:Map<Rec,DuplicateInfo>):boolean {
   if(!filter)return true;
   if(filter.startsWith('and:')) {try {const parts=JSON.parse(filter.slice(4));return Array.isArray(parts)&&parts.length>0&&parts.length<=12&&parts.every(k=>typeof k==='string'&&!k.startsWith('and:')&&qualityMatches(r,k,duplicates));} catch {return false;}}
@@ -50,6 +50,15 @@ export function qualityMatches(r:Rec, filter:string, duplicates:Map<Rec,Duplicat
   if(filter.startsWith('env:'))return (String(r.env||'Unknown'))===filter.slice(4);
   if(filter.startsWith('app:'))return (String(r.app||'Unknown'))===filter.slice(4);
   switch(filter){
+    case 'clear':return !qualityMatches(r,'actionable',duplicates);
+    case 'os-complete':return isHost(r)&&!qualityMatches(r,'os',duplicates);
+    case 'capacity-complete':return isHost(r)&&!qualityMatches(r,'capacity',duplicates);
+    case 'hostname-unique':return !qualityMatches(r,'duplicate',duplicates);
+    case 'no-staging':return !qualityMatches(r,'staging',duplicates);
+    case 'classified':return !qualityMatches(r,'class:unclassified',duplicates);
+    case 'actual-inventory':return !qualityMatches(r,'class:pending',duplicates);
+    case 'monitor-gap':return qualityMatches(r,'unmonitored',duplicates)||qualityMatches(r,'unknown',duplicates);
+    case 'other-duplicate':return duplicates.has(r)&&!duplicates.get(r)?.differentIp;
     case 'actionable':return ACTION_KEYS.some(k=>qualityMatches(r,k,duplicates));
     case 'eligible':return isMonitoringEligible(r);
     case 'excluded':return !isMonitoringEligible(r);

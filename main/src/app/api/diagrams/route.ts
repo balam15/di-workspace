@@ -15,7 +15,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const g = await guard("Editor");
+  const g = await guard("Editor", "diagrams");
   if (!g.ok) return g.res;
   const b = await req.json();
   if (!validDiagram(b.xml)) return NextResponse.json({ error: "Invalid diagram XML or exceeds 5 MB" }, { status: 400 });

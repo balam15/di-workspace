@@ -52,6 +52,6 @@ test('Amazon Linux aliases and Oracle Linux retain original OS versions and aggr
 });
 test('new report and coverage expose drill-down and local icons; report top rows bounded',()=>{
  const app=readFileSync('src/components/AppShell.tsx','utf8'),tech=readFileSync('src/components/Technology.tsx','utf8'),common=readFileSync('src/components/common.tsx','utf8'),css=readFileSync('src/app/globals.css','utf8');
- assert.match(app,/openQuality\(t.key\)/);assert.match(app,/openQuality\(f.key\)/);assert.match(app,/t.n>1/);assert.match(app,/Print summary \(01–03\)/);assert.doesNotMatch(app,/label="Recorded vCPU"|label="Recorded memory"/);assert.match(app,/sheet\("04","Inventory detail"/);assert.match(css,/print-detail .report-sheet:not\(\.sheet-04\)/);
+ assert.match(app,/openQuality\(t.key\)/);assert.match(app,/focusFinding\(f.key\)/);assert.match(app,/else openQuality\(key\)/);assert.match(app,/<ReportFindings findings=\{reportFindings\}/);assert.match(app,/t.n>1/);assert.match(app,/Export report/);assert.doesNotMatch(app,/label="Recorded vCPU"|label="Recorded memory"/);assert.match(app,/sheet\("04","Inventory distribution"/);assert.match(css,/print-unified/);
  assert.match(tech,/report \? groups.slice\(0, 6\)/);assert.match(tech,/oracle-linux-provided.png/);assert.match(tech,/amazon-linux-badge.svg/);assert.match(common,/onEnvironment/);assert.match(common,/onLicense/);assert.match(common,/onSsl/);assert.ok(readFileSync('public/icons/technology/oracle-linux-provided.png').length>0);
 });

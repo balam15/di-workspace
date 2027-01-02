@@ -4,7 +4,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 
-const state = globalThis.__diAuthTest = { user: null, token: undefined };
+const state = globalThis.__diAuthTest = { user: null, token: undefined, editorPermissions: {inventory:true,diagrams:true,wiki:true,incidents:true,meetings:true,tools:true,projects:true} };
 const original = { NODE_ENV: process.env.NODE_ENV, COOKIE_SECURE: process.env.COOKIE_SECURE, APP_SECRET: process.env.APP_SECRET };
 process.env.NODE_ENV = 'production';
 process.env.APP_SECRET = 'test-only-secret-not-used-in-deployment';
@@ -14,7 +14,7 @@ const stubs = {
     constructor(body, init = {}) { this.body = body; this.status = init.status ?? 200; this.cookie = null; this.cookies = { set: (name, value, options) => { this.cookie = { name, value, options }; } }; }
     static json(body, init) { return new NextResponse(body, init); }
   }`,
-  '@/lib/prisma': `export const prisma = { user: {
+  '@/lib/prisma': `export const prisma = { $queryRaw: async () => [{permissions:globalThis.__diAuthTest.editorPermissions,revision:1,updated_by:'system',updated_at:new Date()}], user: {
     findFirst: async ({ where }) => { const u = globalThis.__diAuthTest.user; return u?.username.toLowerCase() === where.username.equals.toLowerCase() ? u : null; },
     findUnique: async ({ where }) => { const u = globalThis.__diAuthTest.user; return u?.id === where.id ? u : null; },
     update: async ({ data }) => Object.assign(globalThis.__diAuthTest.user, data)
@@ -75,3 +75,5 @@ test('LDAP source cannot authenticate using a leftover local hash', async () => 
   configure('false'); state.user.source='ldap';
   try { assert.equal((await login(request())).status,401); } finally { state.user.source='local'; }
 });
+
+test('Editor permission revocation applies to subsequent API requests; Admin cannot be locked out and Viewer cannot escalate',async()=>{configure('false');const r=await login(request());state.token=r.cookie.value;state.user.role='Editor';assert.equal((await guard('Editor','tools')).ok,true);state.editorPermissions.tools=false;try{assert.equal((await guard('Editor','tools')).res.status,403);assert.equal((await guard('Editor','inventory')).ok,true);state.user.role='Viewer';assert.equal((await guard('Editor','tools')).res.status,403);state.user.role='Admin';assert.equal((await guard('Editor','tools')).ok,true);}finally{state.editorPermissions.tools=true;configure('false');}});

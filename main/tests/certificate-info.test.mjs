@@ -38,7 +38,7 @@ test('ambiguous bundles and invalid payload rejected',()=>{
 test('metadata persists on upload and inspection without trusting client writes or overwriting manual endpoints',()=>{
   const upload=text('src/app/api/s3/upload/route.ts'),inspect=text('src/app/api/s3/inspect-certificate/route.ts'),repo=text('src/lib/repo.ts'),ui=text('src/components/AppShell.tsx');
   assert.match(upload,/certificateInfo\(buf\)/);assert.match(upload,/expiry=CASE/);assert.match(upload,/let payload: Buffer = buf/);
-  assert.match(inspect,/guard\("Editor"\)/);assert.match(inspect,/s3Get\(s3,file.objectKey\)/);assert.match(inspect,/data->'file_cert'->>'objectKey'=\$\{file.objectKey\}/);
+  assert.match(inspect,/guard\("Editor", "inventory"\)/);assert.match(inspect,/s3Get\(s3,file.objectKey\)/);assert.match(inspect,/data->'file_cert'->>'objectKey'=\$\{file.objectKey\}/);
   for(const s of [upload,inspect])assert.match(s,/COALESCE\(btrim\(data->>'dns'\),' '\)|COALESCE\(btrim\(data->>'dns'\),''\)=''/);
   assert.match(repo,/"file_csr", "certificateInfo"/);assert.match(repo,/expiry=COALESCE\(public.ssl_certs.data->'certificateInfo'->>'expiry'/);
   assert.match(ui,/row.id === r.id \? res.record : row/);assert.match(ui,/!r.certificateInfo/);

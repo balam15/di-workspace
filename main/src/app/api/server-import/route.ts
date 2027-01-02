@@ -7,9 +7,9 @@ import type {Prisma} from '@prisma/client';
 export const dynamic='force-dynamic';
 export const runtime='nodejs';
 const options={headers:{'Cache-Control':'no-store'}};
-export async function GET(){const g=await guard('Editor');if(!g.ok)return g.res;const p=await prisma.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects ORDER BY lower(name),name`;return new Response(importTemplate(p.map(x=>x.name)),{headers:{...options.headers,'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="DI-Workspace-Server-Inventory-Import.xlsx"'}});}
+export async function GET(){const g=await guard('Editor', 'inventory');if(!g.ok)return g.res;const p=await prisma.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects ORDER BY lower(name),name`;return new Response(importTemplate(p.map(x=>x.name)),{headers:{...options.headers,'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="DI-Workspace-Server-Inventory-Import.xlsx"'}});}
 export async function POST(req:Request){
- const g=await guard('Editor');if(!g.ok)return g.res;
+ const g=await guard('Editor', 'inventory');if(!g.ok)return g.res;
  try{
   const origin=req.headers.get('origin');if(req.headers.get('sec-fetch-site')==='cross-site'||(origin&&new URL(origin).host!==req.headers.get('host')))return NextResponse.json({error:'Invalid origin.'},{status:403});
   const mode=new URL(req.url).searchParams.get('mode');if(mode!=='preview'&&mode!=='commit')return NextResponse.json({error:'Invalid import mode.'},{status:400});

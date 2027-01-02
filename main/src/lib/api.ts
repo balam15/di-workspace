@@ -17,7 +17,9 @@ const jsonInit = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+import type {EditorPermissions} from "@/lib/role-policy";
 export interface SessionUser {
+  editorPermissions?:EditorPermissions;
   id: string; username: string; name: string; email: string; role: string; status: string; source: string;
 }
 export interface TestResult { ok: boolean; message: string }

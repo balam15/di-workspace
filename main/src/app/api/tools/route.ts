@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { guard } from "@/lib/auth";
+import { canonicalProject,ProjectError } from "@/lib/project-directory";
 
 export const dynamic = "force-dynamic";
 
@@ -26,17 +27,20 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const g = await guard("Editor");
+  const g = await guard("Editor", "tools");
   if (!g.ok) return g.res;
   const b = await req.json();
   const name = String(b.name ?? "").trim();
   const url = cleanUrl(b.url);
   if (!name) return NextResponse.json({ error: "Name is required." }, { status: 400 });
   if (!url) return NextResponse.json({ error: "A valid link is required." }, { status: 400 });
+  let project:string|null=null;
+  try {const name=await canonicalProject(b.project);project=name==="Unassigned"?null:name;}catch(e){if(e instanceof ProjectError)return NextResponse.json({error:e.message},{status:400});throw e;}
   const tool = await prisma.tool.create({
     data: {
       id: `tool-${crypto.randomUUID()}`,
       name,
+      project,
       url,
       category: String(b.category ?? "").trim(),
       logo: cleanLogo(b.logo),

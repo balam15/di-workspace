@@ -16,7 +16,7 @@ test('workspace project and all tabs restore including special characters', () =
     const n = route({page:'projects', workspaceProject:'R&D + Network / DC', workspaceTab});
     assert.deepEqual(parseNavigation(navigationSearch(n), true), n);
   }
-  assert.equal(parseNavigation('?page=document-center&workspace=NGA', true).workspaceTab,'Documents');
+  assert.equal(parseNavigation('?page=document-center&workspace=NGA', true).workspaceTab,'Root');
 });
 test('settings and report subsections are restored', () => {
   assert.equal(parseNavigation('?page=settings&tab=s3',true).settingsTab,'s3');

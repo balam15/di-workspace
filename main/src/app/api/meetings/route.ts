@@ -25,21 +25,21 @@ export async function GET(req:Request){
  if(mode==='actions'){
   const offset=Number(p.get('offset')||'0'),status=p.get('status')||'';
   if(!Number.isSafeInteger(offset)||offset<0||offset>1000000||!['','Open','In Progress','Blocked','Completed'].includes(status))return reply({error:'Invalid filter'},400);
-  const rows=await prisma.$queryRaw<MeetingAction[]>`SELECT a.id,a.meeting_id,a.project,a.task,a.pic,a.due_date::text AS due_date,a.priority,a.status,a.blocker,a.revision,a.created_by,a.updated_by,a.created_at,a.updated_at,m.title AS meeting_title,m.meeting_date::text AS meeting_date,m.kind AS meeting_kind FROM public.di_meeting_actions a JOIN public.di_meetings m ON m.id=a.meeting_id WHERE (${id}='' OR a.meeting_id=${id}) AND (${status}='' OR a.status=${status}) ORDER BY (a.status='Completed'),a.due_date NULLS LAST,a.updated_at DESC,a.id LIMIT 101 OFFSET ${offset}`;
-  return reply({rows:rows.slice(0,100),more:rows.length>100});
+  const rows=await prisma.$queryRaw<MeetingAction[]>`SELECT a.id,a.meeting_id,a.project,a.task,a.pic,a.due_date::text AS due_date,a.priority,a.status,a.blocker,a.revision,a.created_by,a.updated_by,a.created_at,a.updated_at,m.title AS meeting_title,m.meeting_date::text AS meeting_date,m.kind AS meeting_kind FROM public.di_meeting_actions a JOIN public.di_meetings m ON m.id=a.meeting_id WHERE (${id}='' OR a.meeting_id=${id}) AND (${status}='' OR a.status=${status}) ORDER BY (a.status='Completed'),a.due_date NULLS LAST,a.updated_at DESC,a.id LIMIT 201 OFFSET ${offset}`;
+  return reply({rows:rows.slice(0,200),more:rows.length>200});
  }
  if(mode==='carry'){
   if(!id)return reply({error:'Meeting ID required'},400);
-  const rows=await prisma.$queryRaw<MeetingAction[]>`SELECT a.id,a.meeting_id,a.project,a.task,a.pic,a.due_date::text AS due_date,a.priority,a.status,a.blocker,a.revision,a.created_by,a.updated_by,a.created_at,a.updated_at,m.title AS meeting_title,m.meeting_date::text AS meeting_date,m.kind AS meeting_kind FROM public.di_meeting_actions a JOIN public.di_meetings m ON m.id=a.meeting_id JOIN public.di_meetings cur ON cur.id=${id} WHERE cur.kind='Daily Stand-up' AND m.kind='Daily Stand-up' AND m.id<>cur.id AND (m.meeting_date,m.created_at)<(cur.meeting_date,cur.created_at) AND a.status<>'Completed' ORDER BY a.due_date NULLS LAST,a.id LIMIT 101`;
-  return reply({rows:rows.slice(0,100),more:rows.length>100});
+  const rows=await prisma.$queryRaw<MeetingAction[]>`SELECT a.id,a.meeting_id,a.project,a.task,a.pic,a.due_date::text AS due_date,a.priority,a.status,a.blocker,a.revision,a.created_by,a.updated_by,a.created_at,a.updated_at,m.title AS meeting_title,m.meeting_date::text AS meeting_date,m.kind AS meeting_kind FROM public.di_meeting_actions a JOIN public.di_meetings m ON m.id=a.meeting_id JOIN public.di_meetings cur ON cur.id=${id} WHERE cur.kind='Daily Stand-up' AND m.kind='Daily Stand-up' AND m.id<>cur.id AND (m.meeting_date,m.created_at)<(cur.meeting_date,cur.created_at) AND a.status<>'Completed' ORDER BY a.due_date NULLS LAST,a.id LIMIT 201`;
+  return reply({rows:rows.slice(0,200),more:rows.length>200});
  }
  if(mode!=='meetings')return reply({error:'Unknown mode'},400);
  if(id){const rows=await prisma.$queryRaw<Meeting[]>`SELECT id,title,meeting_date::text AS meeting_date,kind,attendees,raw_notes,mom,state,revision,created_by,updated_by,created_at,updated_at FROM public.di_meetings WHERE id=${id}`;return rows[0]?reply(rows[0]):reply({error:'Meeting not found'},404);}
  const offset=Number(p.get('offset')||'0');if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)return reply({error:'Invalid page'},400);
- const rows=await prisma.$queryRaw<Meeting[]>`SELECT id,title,meeting_date::text,kind,state,revision,created_by,updated_by,updated_at FROM public.di_meetings ORDER BY meeting_date DESC,created_at DESC,id LIMIT 101 OFFSET ${offset}`;return reply({rows:rows.slice(0,100),more:rows.length>100});
+ const rows=await prisma.$queryRaw<Meeting[]>`SELECT id,title,meeting_date::text,kind,state,revision,created_by,updated_by,updated_at FROM public.di_meetings ORDER BY meeting_date DESC,created_at DESC,id LIMIT 201 OFFSET ${offset}`;return reply({rows:rows.slice(0,200),more:rows.length>200});
 }
 export async function POST(req:Request){
- const g=await guard('Editor');if(!g.ok)return g.res;
+ const g=await guard('Editor', 'meetings');if(!g.ok)return g.res;
  try{
   // JSON only; bounded before parsing. No external service or arbitrary URL.
   if(!req.headers.get('content-type')?.toLowerCase().startsWith('application/json'))throw new MeetingError('JSON required',415);

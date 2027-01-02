@@ -12,7 +12,7 @@ import { encryptPrivateKey, PRIVATE_KEY_ENCRYPTION } from "@/lib/private-key-sto
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
-  const g = await guard("Editor");
+  const g = await guard("Editor", "inventory");
   if (!g.ok) return g.res;
 
   const cfg = await loadConfig();

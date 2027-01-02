@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { guard } from "@/lib/auth";
+import {permitsEditor} from "@/lib/role-policy";
 import { loadConfig } from "@/lib/config";
 import { s3Get, s3Put } from "@/lib/s3";
 import { canAccess, validName, validProject, SYSTEM_FOLDERS, MAX_FILE, MAX_UPLOAD_FILE, PROJECT_FOLDERS, PROJECT_STATES, PROJECT_TYPES, isEditableText, type ProjectProfile, type WorkspaceFile } from "@/lib/workspace";
@@ -78,13 +79,14 @@ export async function POST(req:Request){
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${"di-workspace:"+project},0))`;
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('di-workspace-project-directory',0))`;
     const existing=await tx.$queryRaw<{name:string}[]>`SELECT name FROM public.workspace_projects WHERE name=${project} FOR UPDATE`;if(!existing.length)throw new RequestError("Project not found",404);
-    const refs=await tx.$queryRaw<{n:bigint}[]>`SELECT (SELECT count(*) FROM public.servers WHERE project=${project})+(SELECT count(*) FROM public.licenses WHERE project=${project})+(SELECT count(*) FROM public.ssl_certs WHERE project=${project})+(SELECT count(*) FROM public.proxies WHERE project=${project})+(SELECT count(*) FROM public.diagrams WHERE project=${project})+(SELECT count(*) FROM public.workspace_knowledge WHERE project=${project})+(SELECT count(*) FROM public.workspace_files WHERE project=${project} AND NOT (kind='folder' AND parent='' AND name IN ('Knowledge Base','Procurement'))) AS n`;
+    const refs=await tx.$queryRaw<{n:bigint}[]>`SELECT (SELECT count(*) FROM public.servers WHERE project=${project})+(SELECT count(*) FROM public.licenses WHERE project=${project})+(SELECT count(*) FROM public.ssl_certs WHERE project=${project})+(SELECT count(*) FROM public.proxies WHERE project=${project})+(SELECT count(*) FROM public.diagrams WHERE project=${project})+(SELECT count(*) FROM public.tools WHERE project=${project})+(SELECT count(*) FROM public.workspace_knowledge WHERE project=${project})+(SELECT count(*) FROM public.workspace_files WHERE project=${project} AND NOT (kind='folder' AND parent='' AND name IN ('Knowledge Base','Procurement'))) AS n`;
     if(refs[0].n>0n)throw new RequestError("Project contains linked resources, documents or retained knowledge. Delete/move resources or contact the administrator; no cascade allowed.",409);
     await tx.$executeRaw`DELETE FROM public.workspace_files WHERE project=${project} AND kind='folder' AND parent='' AND name IN ('Knowledge Base','Procurement')`;
     await tx.$executeRaw`DELETE FROM public.workspace_projects WHERE name=${project}`;
    });return NextResponse.json({ok:true});
   }
   if(action==="profile"){
+   if(!permitsEditor(g.user,"projects"))return fail("Forbidden by role policy",403);
    const admin=g.user.role==="Admin",createOnly=String(form.get("createOnly"))==="yes";
    const status=String(form.get("status")||"Not assessed"), progressText=String(form.get("progress")||"");const progress=progressText===""?null:Number(progressText);
    if(!(PROJECT_STATES as readonly string[]).includes(status)|| (progress!==null&&(!Number.isInteger(progress)||progress<0||progress>100)))return fail("Invalid status or progress");

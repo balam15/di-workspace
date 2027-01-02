@@ -1,6 +1,6 @@
 import React from "react";
-import { Icon } from "@/lib/icons";
 import { sslStorageState } from "@/lib/ssl-storage-state";
+import {DashboardIcon} from "@/components/DashboardVisual";
 import { TechnologyLabel } from "@/components/Technology";
 import {
   type Rec, type Kind, type Config, pillClass, stateOf, reminder, val, fmt, group,
@@ -22,7 +22,7 @@ export function Stat({
 }) {
   return (
     <div
-      className={`stat ${onClick ? "stat-clickable" : "stat-static"}`}
+      className={`stat stat-kind-${k} ${onClick ? "stat-clickable" : "stat-static"}`}
       role={onClick ? "button" : undefined}
       tabIndex={onClick ? 0 : undefined}
       onClick={onClick}
@@ -30,7 +30,7 @@ export function Stat({
         if (onClick && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onClick(); }
       }}
     >
-      <div className="ico"><Icon k={k} /></div>
+      <div className="ico"><DashboardIcon name={k}/></div>
       <div className="label">{label}</div>
       <div className="number">{fmt(n)}</div>
       <small>{sub}</small>
@@ -44,7 +44,8 @@ export function Bars({ items, onSelect }: { items: [string, number][]; onSelect?
   return (
     <>
       {items.map(([k, n], i) => {
-        const row=<><span title={k}>{k}</span><svg className="distribution-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="8" rx="2" fill="#e7ebef"/><rect width={n / max * 100} height="8" rx="2" fill="#b8a04d"/></svg><b className="right">{fmt(n)}</b></>;
+        const envColor:Record<string,string>={DC:"#2563a8",DRC:"#087d62",DR:"#087d62",DEV:"#7447b5",UAT:"#b85a11","NON-PROD":"#007d99",Unknown:"#85919d"};
+        const row=<><span title={k}>{k}</span><svg className="distribution-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="8" rx="2" fill="#e7ebef"/><rect width={n / max * 100} height="8" rx="2" fill={envColor[k]||"#64748b"}/></svg><b className="right">{fmt(n)}</b></>;
         return onSelect?<button type="button" className="barrow chart-row-button" key={i} aria-label={`View ${k}: ${n} records`} onClick={()=>onSelect(k)}>{row}</button>:<div className="barrow" key={i}>{row}</div>;
       })}
     </>
@@ -109,6 +110,10 @@ export function Charts({
 // Faithful port of cell(k,r,key) including the v1.2 overrides.
 export function CellValue({ k, r, colKey, config }: { k: Kind; r: Rec; colKey: string; config: Config }) {
   if (colKey === "platform" || colKey === "virtualization" || colKey === "os") return <TechnologyLabel value={r[colKey]} kind={colKey === "os" ? "os" : "platform"} />;
+  if (k === "proxy" && colKey === "type") {
+    const direction = String(r[colKey] || "").trim().toLowerCase();
+    if (direction === "incoming" || direction === "outgoing") return <span className={`flat-direction ${direction}`}><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{direction === "incoming" ? <path d="M12 4 4 12m0-6v6h6"/> : <path d="m4 12 8-8M6 4h6v6"/>}</svg>{direction === "incoming" ? "Incoming" : "Outgoing"}</span>;
+  }
   if (colKey === "project") {
     const p = (r.project as string) || "Unassigned";
     return <span className={`pill ${p === "Unassigned" ? "" : "blue"}`}>{p}</span>;

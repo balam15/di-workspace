@@ -1,4 +1,4 @@
-export const PAGE_SIZES=[10,20,30] as const;
+export const PAGE_SIZES=[10,20,30,50,100,200] as const;
 export type PageSize=typeof PAGE_SIZES[number];
 export function validPageSize(value:unknown):PageSize{return PAGE_SIZES.includes(Number(value) as PageSize)?Number(value) as PageSize:20;}
 export function pageInfo(total:number,page:number,size:number){const pages=Math.max(1,Math.ceil(total/size)),current=Math.max(1,Math.min(pages,page));return {pages,current,start:(current-1)*size,end:Math.min(current*size,total)};}

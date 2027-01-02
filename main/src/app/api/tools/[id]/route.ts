@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { guard } from "@/lib/auth";
+import { canonicalProject,ProjectError } from "@/lib/project-directory";
 
 export const dynamic = "force-dynamic";
 
@@ -18,11 +19,12 @@ function cleanLogo(v: unknown): string {
 }
 
 export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const g = await guard("Editor");
+  const g = await guard("Editor", "tools");
   if (!g.ok) return g.res;
   const { id } = await ctx.params;
   const b = await req.json();
-  const data: Record<string, string | number> = {};
+  const data: Record<string, string | number | null> = {};
+  if(b.project!==undefined){try{const name=await canonicalProject(b.project);data.project=name==="Unassigned"?null:name;}catch(e){if(e instanceof ProjectError)return NextResponse.json({error:e.message},{status:400});throw e;}}
   if (b.name !== undefined) {
     const name = String(b.name).trim();
     if (!name) return NextResponse.json({ error: "Name is required." }, { status: 400 });
@@ -41,7 +43,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
 }
 
 export async function DELETE(_req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const g = await guard("Editor");
+  const g = await guard("Editor", "tools");
   if (!g.ok) return g.res;
   const { id } = await ctx.params;
   await prisma.tool.delete({ where: { id } });

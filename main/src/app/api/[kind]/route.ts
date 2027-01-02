@@ -14,7 +14,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ kind: string }
 }
 
 export async function POST(req: Request, ctx: { params: Promise<{ kind: string }> }) {
-  const g = await guard("Editor");
+  const g = await guard("Editor", "inventory");
   if (!g.ok) return g.res;
   const { kind } = await ctx.params;
   if (!isKind(kind)) return NextResponse.json({ error: "Unknown dataset" }, { status: 404 });

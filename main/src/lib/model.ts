@@ -31,6 +31,7 @@ export interface DiagramRec {
 }
 
 export interface ToolRec {
+  project?: string | null;
   id: string;
   name: string;
   url: string;
@@ -70,7 +71,7 @@ export const titles: Record<string, string> = {
   documents: "Document Center",
   incidents: "Incident Center",
   meetings: "Meeting Center",
-  audit: "Infrastructure Audit Trail",
+  audit: "Audit Trail",
   wiki: "Wiki",
   license: "License",
   server: "Server Inventory",

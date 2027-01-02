@@ -1,3 +1,4 @@
+import {enhanceMeetingSentence,type MeetingLanguage} from './meeting-language.ts';
 export const MEETING_KINDS=['Daily Stand-up','Weekly Meeting','Project Meeting','Technical Discussion','Incident Review','Management Meeting'] as const;
 export const ACTION_STATES=['Open','In Progress','Blocked','Completed'] as const;
 export const PRIORITIES=['High','Medium','Low'] as const;
@@ -11,12 +12,13 @@ function choice(v:unknown,choices:readonly string[],label:string){if(typeof v!==
 export function meetingInput(b:Record<string,unknown>){const date=stringField(b.meeting_date,'meeting date',10,true);if(!validDate(date))throw new MeetingError('Invalid meeting date');return {title:stringField(b.title,'title',180,true).trim(),meeting_date:date,kind:choice(b.kind,MEETING_KINDS,'meeting type'),attendees:stringField(b.attendees,'attendees',4000),raw_notes:stringField(b.raw_notes,'raw notes',40000),mom:stringField(b.mom,'MoM',50000),state:choice(b.state,['Draft','Final'],'meeting state')};}
 export function actionInput(b:Record<string,unknown>){const date=stringField(b.due_date||'','target date',10);if(date&&!validDate(date))throw new MeetingError('Invalid target date');return {project:stringField(b.project,'project',180).trim(),task:stringField(b.task,'action item',4000,true).trim(),pic:stringField(b.pic,'PIC',160).trim(),due_date:date||null,priority:choice(b.priority,PRIORITIES,'priority'),status:choice(b.status,ACTION_STATES,'status'),blocker:stringField(b.blocker,'dependency',4000)};}
 // No semantic guessing: explicit heading prefixes only, every nonblank line retained.
-export function formatNotes(raw:string):string {
+export function formatNotes(raw:string,language?:MeetingLanguage):string {
+  const render=(line:string)=>language?enhanceMeetingSentence(line,language)?.text||line:line;
   const groups:Record<string,string[]>={'Progress / Discussion':[],'Completed':[],'Blockers / Dependencies':[],'Next Actions':[],'Decisions':[],'Other Notes':[]};
   const aliases:Record<string,string>={'progress':'Progress / Discussion','update':'Progress / Discussion','discussion':'Progress / Discussion','pembahasan':'Progress / Discussion','done':'Completed','completed':'Completed','selesai':'Completed','blocker':'Blockers / Dependencies','blocked':'Blockers / Dependencies','kendala':'Blockers / Dependencies','dependency':'Blockers / Dependencies','action':'Next Actions','next':'Next Actions','next action':'Next Actions','tindak lanjut':'Next Actions','decision':'Decisions','keputusan':'Decisions'};
   let group='Other Notes';
   for(const line of raw.split(/\r?\n/)){const clean=line.trim();if(!clean)continue;const text=clean.replace(/^[-*•]\s+/,'').replace(/^\d+[.)]\s+/,'');const m=text.match(/^([^:]{1,30}):\s*(.*)$/);const category=m&&aliases[m[1].trim().toLowerCase()];if(category){group=category;if(m[2])groups[group].push(m[2]);}else groups[group].push(text);}
-  return Object.entries(groups).filter(([,lines])=>lines.length).map(([name,lines])=>name+'\n'+lines.map(x=>'• '+x).join('\n')).join('\n\n');
+  return Object.entries(groups).filter(([,lines])=>lines.length).map(([name,lines])=>name+'\n'+lines.map(x=>'• '+render(x)).join('\n')).join('\n\n');
 }
 export function carryForward(actions:MeetingAction[],date:string,id=''){return actions.filter(a=>a.status!=='Completed'&&a.meeting_id!==id&&a.meeting_kind==='Daily Stand-up'&&!!a.meeting_date&&a.meeting_date<=date);}
 export function overdue(a:MeetingAction,today:string){return a.status!=='Completed'&&!!a.due_date&&a.due_date<today;}
@@ -36,8 +38,11 @@ export function resolveMeetingName(value:string,users:DirectoryUser[]):Directory
  return unique(users.filter(u=>normalized(u.name).split(/[^\p{L}\p{M}]+/u).some(t=>t.startsWith(name))));
 }
 export function classifyUpdate(text:string):NamedUpdate['category']{
+ const matched=enhanceMeetingSentence(text);if(matched)return matched.status;
  const t=normalized(text);
  if(/^(decision|keputusan)\s*:/i.test(t))return 'Decision';
+ // Unmatched negative/conditional phrases are not evidence of a completed task or blocker.
+ if(/\b(no|without)\s+(?:known\s+)?(?:issue|error|blocker|issues|errors|blockers)\b|\b(?:tidak ada|tanpa|bukan)\s+(?:issue|error|blocker|kendala)\b|\b(?:belum tentu|jika|apabila|if|maybe|mungkin|kemungkinan|belum dipastikan)\b/.test(t))return 'Update';
  if(/\b(blocker|blocked|kendala|failed|gagal|pending|menunggu|waiting|belum|not yet|not done|tidak selesai|bukan selesai|not completed|not installed|not complete|not finished|not resolved)\b/.test(t))return 'Blocked';
  if(/\b(issue|error)\b/.test(t)&&!(/\b(resolved|fixed|solved|sudah selesai|sudah normal)\b/.test(t)&&!/\b(masih|not|tidak|belum|unresolved|akan|rencana)\b/.test(t)))return 'Blocked';
  if(/^(action|next action|tindak lanjut|follow up|follow-up)\b/i.test(t))return 'Action';
@@ -58,11 +63,11 @@ export function parseNamedUpdates(raw:string,users:DirectoryUser[]){
  }
  return {updates,other};
 }
-export function formatDailyNotes(raw:string,users:DirectoryUser[]):string{
- const {updates,other}=parseNamedUpdates(raw,users);if(!updates.length)return formatNotes(raw);
+export function formatDailyNotes(raw:string,users:DirectoryUser[],language:MeetingLanguage='id'):string{
+ const {updates,other}=parseNamedUpdates(raw,users);if(!updates.length)return formatNotes(raw,language);
  const groups=new Map<string,{heading:string;lines:string[]}>();
- for(const u of updates){const key=u.user?.username||'unknown:'+normalized(u.label);let g=groups.get(key);if(!g){g={heading:u.user?.name||`${u.label} (name not verified)`,lines:[]};groups.set(key,g);}g.lines.push(`• [${u.category}] ${polishMeetingUpdate(u.text,u.category)}`);}
- return [...Array.from(groups.values(),g=>g.heading+'\n'+g.lines.join('\n')),formatNotes(other.join('\n'))].filter(Boolean).join('\n\n');
+ for(const u of updates){const key=u.user?.username||'unknown:'+normalized(u.label);let g=groups.get(key);if(!g){g={heading:u.user?.name||`${u.label} (name not verified)`,lines:[]};groups.set(key,g);}g.lines.push(`• [${u.category}] ${polishMeetingUpdate(u.text,u.category,language)}`);}
+ return [...Array.from(groups.values(),g=>g.heading+'\n'+g.lines.join('\n')),formatNotes(other.join('\n'),language)].filter(Boolean).join('\n\n');
 }
 export function detectedMeetingUsers(raw:string,users:DirectoryUser[]):DirectoryUser[]{return [...new Map(parseNamedUpdates(raw,users).updates.filter(u=>u.user).map(u=>[u.user!.username,u.user!])).values()];}
 export function namedActionSuggestions(raw:string,users:DirectoryUser[]){return parseNamedUpdates(raw,users).updates.filter(u=>u.category==='Blocked'||u.category==='Action').map(u=>({task:u.text,reporter:u.user?.name||u.label,blocker:u.category==='Blocked'?u.text:'',status:u.category==='Blocked'?'Blocked':'Open'}));}
@@ -72,16 +77,10 @@ export function normalizeParticipants(raw:string,users:DirectoryUser[]):string{
  return [...new Set(result)].join(', ');
 }
 
-// Small, deterministic editorial rules; original raw_notes are never changed.
-export function polishMeetingUpdate(text:string,category:NamedUpdate['category']):string{
- let t=text.trim().replace(/\bintall\b/gi,'install').replace(/\bdi install\b/gi,'diinstal');
- const brands:Record<string,string>={ocp:'OCP',dynatrace:'Dynatrace',workspace:'Workspace',spark:'Spark',strapi:'Strapi',istio:'Istio',caas:'CaaS',ibaas:'iBaaS',mbb:'MBB',kafka:'Kafka',nexus:'Nexus',gfs2:'GFS2',servicenow:'ServiceNow',ssl:'SSL',dns:'DNS',f5:'F5',dc:'DC',dr:'DR'};
- t=t.replace(/\b(ocp|dynatrace|workspace|spark|strapi|istio|caas|ibaas|mbb|kafka|nexus|gfs2|servicenow|ssl|dns|f5|dc|dr)\b/gi,m=>brands[m.toLowerCase()]);
- const install=t.match(/^(.+?)\s+(?:install|instalasi)\s+(?:done|completed|selesai)[.!]?$/i);
- const installed=t.match(/^(.+?)\s+sudah\s+diinstal[.!]?$/i);
- if(category==='Completed'&&(install||installed))t=`Instalasi ${(install||installed)![1]} selesai`;
- else if(category==='Blocked'){t=t.replace(/^(.+?)\s+blocker di sisi\s+(.+)$/i,'$1 — terdapat blocker di sisi $2');t=t.replace(/\bada issue, dan masih issue\b/i,'masih mengalami issue');}
- if(t&&!/[.!?]$/.test(t))t+='.';return t?(t.startsWith('iBaaS')?t:t.charAt(0).toUpperCase()+t.slice(1)):t;
+// Only rewrite matched sentence patterns; keep unknown or compound statements intact.
+export function polishMeetingUpdate(text:string,category:NamedUpdate['category'],language:MeetingLanguage='id'):string{
+ const match=enhanceMeetingSentence(text,language);
+ return match&&match.status===category?match.text:text.trim();
 }
 
 export function participantList(value:string):string[]{return [...new Set(value.split(/[,;\n]+/).map(x=>x.trim()).filter(Boolean))];}

@@ -8,7 +8,7 @@ import { certificateInfo } from "@/lib/certificate-inventory";
 export const dynamic = "force-dynamic";
 // Re-read existing stored SSL only; never fetch a user-supplied URL or private key.
 export async function POST(req:Request) {
-  const g=await guard("Editor"); if(!g.ok)return g.res;
+  const g=await guard("Editor", "inventory"); if(!g.ok)return g.res;
   const body=await req.json().catch(()=>null);
   const id=body?.id;
   if(typeof id!=="string"||!/^[a-zA-Z0-9_-]{1,160}$/.test(id))return NextResponse.json({error:"Invalid record ID"},{status:400});

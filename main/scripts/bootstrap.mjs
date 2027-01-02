@@ -156,6 +156,12 @@ async function main() {
       status text NOT NULL DEFAULT 'Not assessed', progress integer CHECK(progress BETWEEN 0 AND 100),
       target text NOT NULL DEFAULT '', members text[] NOT NULL DEFAULT '{}')`);
     await tx.$executeRawUnsafe(`ALTER TABLE public.workspace_projects ADD COLUMN IF NOT EXISTS pic text[] NOT NULL DEFAULT '{}', ADD COLUMN IF NOT EXISTS project_type text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS start_date text NOT NULL DEFAULT ''`);
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.di_role_policy (role text PRIMARY KEY CHECK(role='Editor'),permissions jsonb NOT NULL,revision integer NOT NULL DEFAULT 1 CHECK(revision>0),updated_by text NOT NULL DEFAULT 'system',updated_at timestamptz NOT NULL DEFAULT now())`);
+    await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.di_role_policy_history (revision integer PRIMARY KEY,actor text NOT NULL,before_permissions jsonb NOT NULL,after_permissions jsonb NOT NULL,changed_at timestamptz NOT NULL DEFAULT now())`);
+    await tx.$executeRawUnsafe(`INSERT INTO public.di_role_policy(role,permissions) VALUES ('Editor','{"inventory":true,"diagrams":true,"wiki":true,"incidents":true,"meetings":true,"tools":true,"projects":true}'::jsonb) ON CONFLICT(role) DO NOTHING`);
+    await tx.$executeRawUnsafe(`ALTER TABLE public.tools ADD COLUMN IF NOT EXISTS project text`);
+    await tx.$executeRawUnsafe(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='tools_project_fk' AND conrelid='public.tools'::regclass) THEN ALTER TABLE public.tools ADD CONSTRAINT tools_project_fk FOREIGN KEY (project) REFERENCES public.workspace_projects(name) ON DELETE RESTRICT; END IF; END; $$`);
+    await tx.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS tools_project_idx ON public.tools(project)`);
     await tx.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS public.workspace_files (
       id text PRIMARY KEY, project text NOT NULL REFERENCES public.workspace_projects(name),
       parent text NOT NULL DEFAULT '', name text NOT NULL, kind text NOT NULL CHECK(kind IN ('folder','file')),

@@ -5,7 +5,7 @@ export const PAGE_SLUGS: Record<string, string> = {
   proxy: "proxy-mbb", documents: "document-center", tools: "tools-portal", report: "report",
   users: "user-management", settings: "settings", meetings: "meeting-center", audit: "infrastructure-audit", incidents: "incident-center", wiki: "wiki",
 };
-export const WORKSPACE_TABS = ["Overview", "Inventory", "License", "SSL", "Proxy MBB", "Diagrams", "Documents", "Knowledge Base", "Procurement", "Progress"] as const;
+export const WORKSPACE_TABS = ["Overview", "Inventory", "License", "SSL", "Proxy MBB", "Diagrams", "Documents", "Knowledge Base", "Procurement", "Tools", "Progress"] as const;
 const SETTINGS_TABS = ["reminder", "ldap", "certificates", "smtp", "s3", "data"] as const;
 const REPORT_TYPES = ["server", "license", "ssl", "proxy"] as const;
 export type SettingsTab = typeof SETTINGS_TABS[number];
@@ -30,11 +30,11 @@ const projectDiagram=(n:Pick<NavigationState,'page'|'workspaceProject'|'workspac
 const safe = (s: string | null) => (s && s.length <= 256 && !/[\u0000-\u001f\u007f]/.test(s) ? s : "");
 const integer = (s: string | null) => s && /^\d{1,6}$/.test(s) ? Math.max(1, Number(s)) : 1;
 const detailPages = ["server", "license", "ssl", "proxy", "diagram", "wiki", "incidents", "tools", "users", "meetings"];
-const documentTabs = ["Documents", "Knowledge Base", "Procurement"];
+const documentTabs = ["Documents", "Knowledge Base", "Procurement", "Root"];
 export const EMPTY_DETAIL = { folderId: "", detailId: "", detailView: "", revision: "" };
 export type DetailLocation = typeof EMPTY_DETAIL;
 export function detailLocation(n: NavigationState): DetailLocation {
-  const workspace = isWorkspace(n.page) && !!n.workspaceProject && documentTabs.includes(n.workspaceTab);
+  const workspace = isWorkspace(n.page) && !!n.workspaceProject && documentTabs.includes(n.workspaceTab) && n.workspaceTab!=="Root";
   const folderId = workspace ? safe(n.folderId) : "";
   const detailId = workspace || projectRecords(n) || projectDiagram(n) || detailPages.includes(n.page) ? safe(n.detailId) : "";
   const detailView = detailId && (n.page==='diagram'||projectDiagram(n)) && n.detailView==='editor' ? 'editor' : detailId && workspace && ["file", "collaborate", "info", "history"].includes(n.detailView) ? n.detailView : detailId && workspace ? "file" : detailId && ["wiki","incidents"].includes(n.page) && n.detailView==="edit" && !n.revision ? "edit" : "";
@@ -44,7 +44,7 @@ export function detailLocation(n: NavigationState): DetailLocation {
 export function updateNavigation<K extends keyof NavigationState>(prev: NavigationState,key: K,value: NavigationState[K]): NavigationState {
   if (Object.is(prev[key], value)) return prev;
   const reset = key === "page" || key === "workspaceProject" || key === "workspaceTab";
-  return {...prev, ...(key==="page" && value==="documents"?{workspaceTab:"Documents"}:{}), ...(reset ? EMPTY_DETAIL : {}), ...(key==='workspaceTab'||key==='workspaceProject'?{pg:1,sortKey:'',ascending:true,statusFilter:''}:{}), [key]:value};
+  return {...prev, ...(key==="page" && value==="documents"?{workspaceTab:"Root"}:{}), ...(reset ? EMPTY_DETAIL : {}), ...(key==='workspaceTab'||key==='workspaceProject'?{pg:1,sortKey:'',ascending:true,statusFilter:''}:{}), [key]:value};
 }
 export function parseNavigation(search: string, isAdmin: boolean): NavigationState {
   const p = new URLSearchParams(search);
@@ -62,7 +62,7 @@ export function parseNavigation(search: string, isAdmin: boolean): NavigationSta
   if (page === "settings") n.settingsTab = SETTINGS_TABS.find(t => t === p.get("tab")) || "reminder";
   if (isWorkspace(page)) {
     n.workspaceProject = safe(p.get("workspace"));
-    n.workspaceTab = (page === "documents" ? WORKSPACE_TABS.filter(t=>documentTabs.includes(t)) : WORKSPACE_TABS).find(t => slug(t) === p.get("tab")) || (page === "documents" ? "Documents" : "Overview");
+    n.workspaceTab = (page === "documents" ? documentTabs : WORKSPACE_TABS).find(t => slug(t) === p.get("tab")) || (page === "documents" ? (!p.has("tab")&&(p.has("folder")||p.has("id"))?"Documents":"Root") : "Overview");
   }
   if(page==="documents" && p.has("tab") && !documentTabs.some(t=>slug(t)===p.get("tab"))) return {...n,...EMPTY_DETAIL};
   if(!isServerScope(n.page)&&!projectRecords(n))n.serverTypeFilter="";

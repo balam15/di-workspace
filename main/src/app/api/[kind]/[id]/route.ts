@@ -6,7 +6,7 @@ import { isKind, update, remove } from "@/lib/repo";
 export const dynamic = "force-dynamic";
 
 export async function PUT(req: Request, ctx: { params: Promise<{ kind: string; id: string }> }) {
-  const g = await guard("Editor");
+  const g = await guard("Editor", "inventory");
   if (!g.ok) return g.res;
   const { kind, id } = await ctx.params;
   if (!isKind(kind)) return NextResponse.json({ error: "Unknown dataset" }, { status: 404 });
@@ -16,7 +16,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ kind: string; i
 }
 
 export async function DELETE(_req: Request, ctx: { params: Promise<{ kind: string; id: string }> }) {
-  const g = await guard("Editor");
+  const g = await guard("Editor", "inventory");
   if (!g.ok) return g.res;
   const { kind, id } = await ctx.params;
   if (!isKind(kind)) return NextResponse.json({ error: "Unknown dataset" }, { status: 404 });

@@ -87,6 +87,7 @@ CREATE TABLE "diagrams" (
 );
 
 CREATE TABLE "tools" (
+    "project" TEXT,
     "id" TEXT NOT NULL,
     "name" TEXT NOT NULL,
     "url" TEXT NOT NULL,

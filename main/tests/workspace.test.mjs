@@ -19,44 +19,8 @@ test('workspace migration adds tables inside existing startup lock',()=>{
  const code=readFileSync('scripts/bootstrap.mjs','utf8'); const lock=code.indexOf('pg_advisory_xact_lock'); const ddl=code.indexOf('CREATE TABLE IF NOT EXISTS public.workspace_projects');assert.ok(lock>=0&&ddl>lock);
  for(const table of ['workspace_projects','workspace_files','workspace_versions'])assert.ok(code.includes('CREATE TABLE IF NOT EXISTS public.'+table));
 });
-test('report prints dedicated sections and full dataset', async () => {
-  // RC9 intentionally consolidates six legacy sheets into four.
-  const { readFileSync: readReportFile } = await import('node:fs');
-  const { default: verify } = await import('node:assert/strict');
-  const read = (path) => readReportFile(new URL('../' + path, import.meta.url), 'utf8');
-  const code = read('src/components/AppShell.tsx');
-  const css = read('src/app/globals.css');
-  const start = code.indexOf('  function Report() {');
-  const end = code.indexOf('\n  function ToolsView()', start);
-  verify.ok(start >= 0 && end > start, 'Report component must exist');
-  const report = code.slice(start, end);
-  verify.deepEqual([...report.matchAll(/\bsheet\("(\d{2})","([^"]+)"/g)].map(m => [m[1], m[2]]), [
-    ['01', 'Executive summary & actions'],
-    ['02', 'Monitoring & data quality'],
-    ['03', 'Inventory distribution'],
-    ['04', 'Inventory detail'],
-  ], 'All four RC9 sections must exist exactly once and in order');
-  verify.match(report, /Print summary \(01–03\)/);
-  verify.match(report, /Print detail \(04\)/);
-  verify.match(report, /setReportPrint\("summary"\)/);
-  verify.match(report, /setReportPrint\("detail"\)/);
-  verify.match(report, /reportPrint \? " print-" \+ reportPrint/);
-  verify.match(code, /window\.addEventListener\("afterprint", done\)/);
-  verify.match(code, /const done = \(\) => \{document.title=originalTitle;setReportPrint\(null\);\}/);
-  verify.match(code, /requestAnimationFrame\(\(\) => window\.print\(\)\)/);
-  verify.match(css, /\.report-book\.print-summary\s+\.report-sheet\.sheet-04\s*\{\s*display:none!important/);
-  verify.match(css, /\.report-book\.print-detail\s+\.report-sheet:not\(\.sheet-04\)\s*\{\s*display:none!important/);
-  verify.match(css, /\.report-book\.print-detail\s+\.report-sheet\.sheet-04\s*\{\s*break-before:auto!important/);
-  verify.match(css, /\.report-book\s+\.report-screen-only\s*\{\s*display:none!important/);
-  verify.match(css, /\.report-book\s+\.report-print-only\s*\{\s*display:block!important/);
-  verify.match(report, /const dataset = sortedRows\(reportType,filtered\(reportType\)\)/);
-  verify.match(report, /className="report-screen-only"><PagedRows rows=\{dataset\}/);
-  verify.match(report, /className="report-print-only">\{DataTable\(\{k:reportType,rows:dataset,preview:true,columns:detailCols\}\)\}/);
-  verify.match(report, /exportCSV\(reportType,dataset\)/);
-  verify.match(code, /const rows = scopeRows\?\?sortedRows\(k, filtered\(k\)\)/);
-  verify.match(code, /\.\.\.rows\.map\(\(r\) => keys\.map/);
-  verify.match(report, /Key findings &amp; recommended actions/);
-  verify.match(report, /<ManagementCoverage rows=\{a\}/);
-  verify.match(report, /<ManagementPortfolio rows=\{a\}/);
-  verify.doesNotMatch(report, /label="Recorded (?:vCPU|memory)"/);
+test('report prints one unified assessment with complete evidence and exports the full scoped inventory',()=>{
+ const code=readFileSync('src/components/AppShell.tsx','utf8'),css=readFileSync('src/app/globals.css','utf8'),evidence=readFileSync('src/components/ReportFindings.tsx','utf8'),report=code.slice(code.indexOf('  function Report() {'),code.indexOf('  function ToolsView()'));
+ assert.deepEqual([...report.matchAll(/sheet\("(\d{2})","([^"]+)"/g)].map(m=>[m[1],m[2]]),[['01','Executive summary'],['02','License & SSL lifecycle'],['03','Findings & recommended actions'],['04','Inventory distribution']]);
+ assert.match(report,/setReportPrint\("unified"\)/);assert.match(report,/reportSnapshot\(a,duplicates,reportFindings,life,scope/);assert.match(report,/Export report/);assert.match(code,/window\.addEventListener\("afterprint", done\)/);assert.match(code,/document.title=originalTitle/);assert.match(code,/window\.print\(\)/);assert.match(css,/print-unified/);assert.match(evidence,/report-print-only"><EvidenceTable rows=\{f.rows\}/);assert.match(evidence,/<PagedRows rows=\{f.rows\}/);assert.match(report,/<Assessment rows=\{a\}/);assert.match(report,/<LifecycleAssessment life=\{life\}/);assert.match(report,/<ManagementPortfolio rows=\{a\}/);assert.match(report,/exportCSV\("server",a\)/);assert.doesNotMatch(report,/Print summary|Print detail/);
 });

@@ -1,7 +1,7 @@
 "use client";
 import {Pagination,PagedRows} from "@/components/Pagination";
 import type {PageSize} from "@/lib/pagination";
-import {ActionBar,ActionButton,SelectionBox,ActionDialog,saveBlob} from "@/components/ActionToolbar";
+import {ActionBar,ActionButton,ActionGlyph,SelectionBox,ActionDialog,saveBlob} from "@/components/ActionToolbar";
 import {duplicateRecord,sslDownloadPlan} from "@/lib/record-actions";
 import {makeZip,zipFilename} from "@/lib/bulk-download";
 import {DocumentFileIcon} from "@/components/DocumentFileIcon";
@@ -24,11 +24,18 @@ import ContainerNetworkFields from "@/components/ContainerNetworkFields";
 import {inventoryXlsx} from "@/lib/inventory-xlsx";
 import KnowledgeCenter from "@/components/KnowledgeCenter";
 import ServerImport from "@/components/ServerImport";
-import {ManagementOverview,ManagementCoverage,ManagementPortfolio} from "@/components/ManagementReport";
+import {ManagementPortfolio} from "@/components/ManagementReport";
+import {ReportFindings,focusFinding} from "@/components/ReportFindings";
+import {evidenceTarget} from "@/lib/report-evidence";
+import {balancedFindings,lifecycleRows,reportSnapshot,priorityCounts,type ReportSnapshot} from "@/lib/balanced-report";
+import {BalancedOverview,Assessment,LifecycleAssessment,MonitoringVisibility,PrioritySummary,DashboardLifecycle,DashboardValidation} from "@/components/BalancedReport";
+import {DashboardIcon} from "@/components/DashboardVisual";
 import MeetingCenter from "@/components/MeetingCenter";
 import InventoryAudit from "@/components/InventoryAudit";
+import RoleMatrix from "@/components/RoleMatrix";
+import {pagePermission,permitsEditor} from "@/lib/role-policy";
 import { technology, platformFamilies } from "@/lib/technology";
-import { TechnologyLogo, TechnologySummary, type SummaryField } from "@/components/Technology";
+import { TechnologyLogo, DashboardDistribution, type SummaryField } from "@/components/Technology";
 import { MonitoringCell, MonitoringFields } from "@/components/Monitoring";
 import { duplicateIndex, qualityMatches, qualitySummary, qualityFindings, QUALITY_FILTERS, RESOURCE_CLASSES, projectOrder, stagingSites, isMonitoringEligible, resourceClass, combineQuality, qualityParts } from "@/lib/inventory-quality";
 import { MONITORING_TOOLS, family, projectName, serverMatches, compareValues, monitoringState, monitoringTools, monitoringRecord } from "@/lib/inventory-view";
@@ -63,6 +70,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const headerRef=useRef<HTMLElement>(null);
   useEffect(()=>{const header=headerRef.current;if(!header)return;const update=()=>header.parentElement?.style.setProperty("--di-top-height",`${Math.ceil(header.getBoundingClientRect().height)}px`);update();const observer=new ResizeObserver(update);observer.observe(header);return()=>observer.disconnect();},[]);
+  const [userTab,setUserTab]=useState<"users"|"matrix">("users");
   const [userSort, setUserSort] = useState({ key: "username", asc: true });
   const projectKind=(page==='projects'||page==='documents')&&workspaceProject?({Inventory:'server',License:'license',SSL:'ssl','Proxy MBB':'proxy'} as Record<string,Kind>)[workspaceTab]:undefined;
   useEffect(()=>{setSelection({});},[page,workspaceProject,workspaceTab]);
@@ -82,7 +90,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   const [actionBusy,setActionBusy]=useState(false);
   const detailTool=page==="tools"?tools.find(t=>t.id===route.detailId):undefined;
   const detailUser=page==="users"?users.find(u=>u.id===route.detailId):undefined;
-  const actionDetail:{title:string;rows:[string,string][]}|null=detailTool?{title:detailTool.name,rows:[['Tag',detailTool.category],['URL',detailTool.url]]}:detailUser?{title:detailUser.username,rows:[['Name',detailUser.name],['Role',detailUser.role],['Status',detailUser.status],['Source',detailUser.source||'local']]}:null;
+  const actionDetail:{title:string;rows:[string,string][]}|null=detailTool?{title:detailTool.name,rows:[['Project',detailTool.project||'Unassigned'],['Tag',detailTool.category],['URL',detailTool.url]]}:detailUser?{title:detailUser.username,rows:[['Name',detailUser.name],['Role',detailUser.role],['Status',detailUser.status],['Source',detailUser.source||'local']]}:null;
   const picked=(key:string)=>selection[key]||[];
   function togglePick(key:string,id:string,checked:boolean){setSelection(old=>({...old,[key]:checked?[...new Set([...(old[key]||[]),id])]: (old[key]||[]).filter(x=>x!==id)}));}
   function clearPick(key:string){setSelection(old=>({...old,[key]:[]}));}
@@ -90,7 +98,8 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   const [toolLogo, setToolLogo] = useState("");
   const [logoOpen,setLogoOpen]=useState(false);
   const [manageTools, setManageTools] = useState(false);
-  const [reportPrint, setReportPrint] = useState<"summary" | "detail" | null>(null);
+  const reportFocus=useRef("");
+  const [reportPrint, setReportPrint] = useState<"summary" | "detail" | "unified" | null>(null);
 
   const [confirmState, setConfirmState] = useState<{ title: string; message?: string; confirmLabel?: string; danger?: boolean; resolve: (v: boolean) => void } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -99,7 +108,10 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   const ask = useCallback((opts: { title: string; message?: string; confirmLabel?: string; danger?: boolean }) =>
     new Promise<boolean>((resolve) => setConfirmState({ ...opts, resolve })), []);
 
-  const canEdit = user.role === "Editor" || user.role === "Admin";
+  const [editorPermissions,setEditorPermissions]=useState(user.editorPermissions);
+  useEffect(()=>{if(user.role!=="Editor")return;let alive=true;const refresh=()=>api.me().then(u=>{if(alive)setEditorPermissions(u.editorPermissions);}).catch(()=>{if(alive)setEditorPermissions(undefined);});void refresh();const onVisible=()=>{if(document.visibilityState==="visible")void refresh();};document.addEventListener("visibilitychange",onVisible);return()=>{alive=false;document.removeEventListener("visibilitychange",onVisible);};},[user.role,page,workspaceTab]);
+  const cap=pagePermission(page,workspaceTab);
+  const canEdit = cap?permitsEditor({...user,editorPermissions},cap):user.role === "Editor" || user.role === "Admin";
   const isAdmin = user.role === "Admin";
   const navGroups = [
     { label:"Overview", items:["dashboard","actions"] },
@@ -139,7 +151,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   useEffect(() => { if (!isAdmin && (page === "settings" || page === "users" || page === "audit")) setPage("dashboard"); }, [isAdmin, page]);
 
   // Leaving the Tools Portal exits its Manage mode, so it always opens clean.
-  useEffect(() => { if (page !== "tools" && manageTools) { setManageTools(false); setSelection(old=>({...old,tools:[]})); } }, [page, manageTools]);
+  useEffect(() => { if (page !== "tools" && !(page==="projects"&&workspaceTab==="Tools") && manageTools) { setManageTools(false); setSelection(old=>({...old,tools:[]})); } }, [page, workspaceTab, manageTools]);
 
   // Back/forward restores URL state, not transient form or free-text search state.
   useEffect(() => {
@@ -157,13 +169,15 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     return () => document.removeEventListener("click", onDoc);
   }, [userMenuOpen]);
 
+  useEffect(()=>{if(page!=="report"||!reportFocus.current)return;const key=reportFocus.current;reportFocus.current="";const frame=requestAnimationFrame(()=>focusFinding(key));return ()=>cancelAnimationFrame(frame);},[page]);
+
   // Print only the selected report band (summary 01–03 or detail 04).
   // The band class is applied to the report book; reset once the print dialog closes.
   useEffect(() => {
     if (!reportPrint) return;
     const originalTitle=document.title;
     const date=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Jakarta",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
-    const datasetName=reportPrint==="summary"?"Infrastructure-Management-Report":`${titles[reportType].replace(/[^a-zA-Z0-9]+/g,"-")}-Detail`;
+    const datasetName=reportPrint==="summary"||reportPrint==="unified"?"Infrastructure-Inventory-Report":`${titles[reportType].replace(/[^a-zA-Z0-9]+/g,"-")}-Detail`;
     const projectNamePart=projectFilter?"-"+projectFilter.replace(/[^a-zA-Z0-9]+/g,"-").slice(0,64):"";
     document.title=`DI-Workspace-${datasetName}${projectNamePart}-${date}`;
     const done = () => {document.title=originalTitle;setReportPrint(null);};
@@ -217,7 +231,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
 
   // ---- navigation ----------------------------------------------------------
   const nav = useCallback((k: string, keep = false) => {
-    setPage(k); if(k==="projects"||k==="documents"){setWorkspaceProject("");setWorkspaceTab(k==="documents"?"Documents":"Overview");} setters.setDetail({detailId:''}); setStatusFilter("");  setSortKey(""); setPg(1); setSidebarOpen(false);
+    setPage(k); if(k==="projects"||k==="documents"){setWorkspaceProject("");setWorkspaceTab(k==="documents"?"Root":"Overview");} setters.setDetail({detailId:''}); setStatusFilter("");  setSortKey(""); setPg(1); setSidebarOpen(false);
     if (!keep) setQuery("");
     if (!["dashboard", "server", "report", "actions"].includes(k)) { setOsFilter(""); setMonitorFilter(""); setServerTypeFilter(""); setQualityFilter(""); }
   }, []);
@@ -259,8 +273,8 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   const [exportBusy,setExportBusy]=useState(false);
   async function exportInventory(k:Kind,format:string,scopeRows?:Rec[]){
     if(format==='csv'){exportCSV(k,scopeRows);return;}if(exportBusy)return;setExportBusy(true);
-    try{const records=scopeRows??sortedRows(k,filtered(k));let keys=[...new Set(records.flatMap(r=>Object.keys(r)))];if(k==='server')keys=[...new Set([...keys.filter(x=>x!=='appPlatform'),'monitoringTools','monitoringStatus'])];if(!keys.length)keys=(fieldsets[k] as FieldDef[]).map(x=>x[0]);
-      const columns:[string,string][]=format==='pdf'?cols(k):keys.map(x=>[x,k==='server'&&x==='virtualization'?'Server Type':k==='server'&&x==='platform'?'Platform':x]);
+    try{const records=scopeRows??sortedRows(k,filtered(k));let keys=[...new Set(records.flatMap(r=>Object.keys(r)))];if(k==='server')keys=[...new Set([...keys.filter(x=>x!=='appPlatform'),'monitoringTools','monitoringStatus'])];if(!keys.length)keys=(fieldsets[k] as FieldDef[]).map(x=>x[0]);if(k==='proxy')keys=[...new Set([...keys,'sourceNAT','destNAT'])];
+      const columns:[string,string][]=format==='pdf'?(k==='proxy'?cols(k).flatMap(([key,label]):[string,string][]=>key==='sourceIP'?[[key,label],['sourceNAT','Source NAT']]:key==='destIP'?[[key,label],['destNAT','Destination NAT']]:[[key,label]]):cols(k)):keys.map(x=>[x,k==='server'&&x==='virtualization'?'Server Type':k==='server'&&x==='platform'?'Platform':x]);
       const value=(r:Rec,key:string)=>{const v=key==='computedStatus'||(format==='pdf'&&['status','state'].includes(key))?stateOf(k,r,config):k==='server'&&key==='monitoringStatus'?monitoringState(r):k==='server'&&key==='monitoringTools'?monitoringTools(r).map(id=>MONITORING_TOOLS.find(t=>t.id===id)?.name||id):r[key];return Array.isArray(v)?v.join('; '):String(v??'');};
       if(format==='xlsx'){
         if(!columns.some(c=>c[0]==='computedStatus'))columns.push(['computedStatus','computedStatus']);
@@ -277,6 +291,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     let keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
     if (k === "server") keys = [...new Set([...keys.filter(x=>x!=="appPlatform"),"monitoringTools","monitoringStatus"])];
     if (!keys.length) keys = (fieldsets[k] as FieldDef[]).map((x) => x[0]);
+    if(k=== "proxy")keys=[...new Set([...keys,"sourceNAT","destNAT"])];
     const q = (x: unknown) => '"' + (Array.isArray(x) ? x.join("; ") : String(x ?? "")).replace(/^[\s]*[=+@-]/, (m) => "'" + m).replace(/"/g, '""') + '"';
     const csv = [keys.concat("computedStatus").map(q).join(","), ...rows.map((r) => keys.map((key) => q(k === "server" && key === "monitoringStatus" ? monitoringState(r) : k === "server" && key === "monitoringTools" ? monitoringTools(r) : r[key])).concat(q(stateOf(k, r, config))).join(","))].join("\r\n");
     download(`DI-Inventory-${k}-${new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Jakarta",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date())}.csv`, "\uFEFF" + csv, "text/csv;charset=utf-8");
@@ -320,7 +335,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     if (!v.name?.trim()) { toast("Tool name is required."); return; }
     if (!v.url?.trim()) { toast("Tool link is required."); return; }
     if (!(await ask({ title: editing ? "Save tool" : "Add tool", message: `${editing ? "Save changes to" : "Add"} "${v.name.trim()}" to the portal?`, confirmLabel: editing ? "Save" : "Add" }))) return;
-    const payload: Partial<ToolRec> = { name: v.name.trim(), url: v.url.trim(), category: (v.category || "").trim(), logo: toolLogo };
+    const payload: Partial<ToolRec> = { name: v.name.trim(), url: v.url.trim(), category: (v.category || "").trim(), project: v.project || null, logo: toolLogo };
     try {
       if (editing) { const up = await api.updateTool(editing, payload); setTools((p) => p.map((x) => (x.id === editing ? up : x))); }
       else { const created = await api.createTool(payload); setTools((p) => [...p, created]); }
@@ -492,11 +507,13 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   function DataTable({ k, rows, preview, columns }: { k: Kind; rows: Rec[]; preview: boolean; columns?: [string, string][] }) {
     const effectiveSort = sortKey || (k === "server" ? "project" : "");
     const effectiveAsc = sortKey ? ascending : true;
-    const c: [string,string][] = (columns ?? cols(k, preview)).map(([key,label])=>[key,k==='license'&&key==='app'?'Product':k==='license'&&key==='type'?'License type / SKU':k==='ssl'&&key==='type'?'Certificate scope':label]);
+    const compactProxy=k==="proxy"&&!preview&&!columns;
+    const proxyCols:[string,string][]=[["project","Project / Application"],["name","Connection"],["env","Env."],["type","Type"],["source","Source · IP / NAT"],["dest","Destination · IP / NAT"],["port","Port / Protocol"],["status","Status"]];
+    const c: [string,string][] = (compactProxy?proxyCols:columns ?? cols(k, preview)).map(([key,label])=>[key,k==='license'&&key==='app'?'Product':k==='license'&&key==='type'?'License type / SKU':k==='ssl'&&key==='type'?'Certificate scope':label]);
     if(k==='ssl'&&!preview&&!c.some(([key])=>key==='trustType'))c.splice(c.findIndex(([key])=>key==='type')+1,0,['trustType','Trust type']);
     return (
       <div className="tablewrap">
-        <table className={preview ? "preview" : ""}>
+        <table className={compactProxy ? "rc13-proxy-table" : preview ? "preview" : ""}>
           <thead>
             <tr>
               {!preview&&<th className="di-select-col"><SelectionBox label="Select all visible records" checked={rows.length>0&&rows.every(r=>picked(k).includes(String(r.id)))} onChange={v=>setSelection(old=>({...old,[k]:v?rows.map(r=>String(r.id)):[]}))}/></th>}
@@ -513,7 +530,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
               <React.Fragment key={String(r.id)}>
                 <tr className={expanded === r.id || (!preview&&picked(k).includes(String(r.id))) ? "selectedrow" : ""}>
                   {!preview&&<td className="di-select-col"><SelectionBox label={`Select ${val(r.host||r.app||r.name)}`} checked={picked(k).includes(String(r.id))} onChange={v=>togglePick(k,String(r.id),v)}/></td>}
-                  {c.map(([key]) => <td key={key}>{key === "project" && projectName(r)!=="Unassigned" ? <button type="button" className="link" onClick={()=>openProject(projectName(r))}>{projectName(r)}</button> : key === "monitoringTools" ? isMonitoringEligible(r) ? <MonitoringCell row={r} portal={tools} /> : <span title={RESOURCE_CLASSES[resourceClass(r)]} className="sub">{resourceClass(r)==="unclassified"?"Review type":resourceClass(r)==="pending"?"Pending inventory":"N/A"} · {RESOURCE_CLASSES[resourceClass(r)]}</span> : k==='license'&&key==='app'?<LicenseBrand row={r} field={key} portal={tools}/>:k==='ssl'&&key==='app'?<span className="technology-label"><Icon k="ssl"/><span>{val(r.app)}</span></span>:k==='ssl'&&key==='trustType'?<span className={'di-cert-kind '+sslTrustColor(r.trustType)}>{sslTrustLabel(r.trustType)}</span>: <CellValue k={k} r={r} colKey={key} config={config} />}{k==="server"&&key==="host"&&<span className="inventory-quality-tags">{duplicates.has(r)&&<span className={`inventory-flag ${duplicates.get(r)?.differentIp?"red":"amber"}`} title={`${duplicates.get(r)?.count} records · ${duplicates.get(r)?.ips.join(", ")||"IP unknown"}`}>{duplicates.get(r)?.differentIp?"Duplicate · different IP":"Duplicate hostname"}</span>}{stagingSites(r).map(site=><span className="inventory-flag amber" key={site}>Staging {site}</span>)}</span>}</td>)}
+                  {c.map(([key]) => <td key={key}>{compactProxy&&key==="project"?<div className="rc13-proxy-stack">{projectName(r)==="Unassigned"?<b>Unassigned</b>:<button type="button" className="link" onClick={()=>openProject(projectName(r))}>{projectName(r)}</button>}<small>{val(r.app)}</small></div>:compactProxy&&(key==="source"||key==="dest")?<div className="rc13-proxy-stack"><strong>{val(r[key])}</strong><span><small>IP</small> {val(r[key+"IP"])}</span><span className="rc13-nat"><small>NAT</small> {val(r[key+"NAT"])}</span></div>:compactProxy&&key==="port"?<div className="rc13-proxy-stack"><b>{val(r.port)}</b><small>{val(r.protocol)}</small></div>:key === "project" && projectName(r)!=="Unassigned" ? <button type="button" className="link" onClick={()=>openProject(projectName(r))}>{projectName(r)}</button> : key === "monitoringTools" ? isMonitoringEligible(r) ? <MonitoringCell row={r} portal={tools} /> : <span title={RESOURCE_CLASSES[resourceClass(r)]} className="sub">{resourceClass(r)==="unclassified"?"Review type":resourceClass(r)==="pending"?"Pending inventory":"N/A"} · {RESOURCE_CLASSES[resourceClass(r)]}</span> : k==='license'&&key==='app'?<LicenseBrand row={r} field={key} portal={tools}/>:k==='ssl'&&key==='app'?<span className="technology-label"><Icon k="ssl"/><span>{val(r.app)}</span></span>:k==='ssl'&&key==='trustType'?<span className={'di-cert-kind '+sslTrustColor(r.trustType)}>{sslTrustLabel(r.trustType)}</span>: <CellValue k={k} r={r} colKey={key} config={config} />}{k==="server"&&key==="host"&&<span className="inventory-quality-tags">{duplicates.has(r)&&<span className={`inventory-flag ${duplicates.get(r)?.differentIp?"red":"amber"}`} title={`${duplicates.get(r)?.count} records · ${duplicates.get(r)?.ips.join(", ")||"IP unknown"}`}>{duplicates.get(r)?.differentIp?"Duplicate · different IP":"Duplicate hostname"}</span>}{stagingSites(r).map(site=><span className="inventory-flag amber" key={site}>Staging {site}</span>)}</span>}</td>)}
                   {!preview && (
                     <td>
                       <ActionButton icon="detail" label="View details" onClick={()=>{const opening=expanded!==r.id;setExpanded(opening?String(r.id):'');if(opening&&k==='ssl'&&!r.certificateInfo&&(r.file_cert as {status?:string}|undefined)?.status==='Uploaded to S3')void inspectStored(r);}}/>
@@ -633,9 +650,9 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   function CoveragePanel(rows: Rec[]) {
     const m=qualitySummary(rows,duplicates);
     const totals=[{key:"recorded",label:"Monitoring recorded",n:m.recorded},{key:"unmonitored",label:"Not monitored",n:m.notMonitored,red:true},{key:"unknown",label:"Unknown coverage",n:m.unknown,red:true},{key:"excluded",label:"Excluded / pending",n:m.excluded}];
-    return <section className="panel coverage-panel"><div className="panelhead"><h2>Monitoring &amp; data quality</h2><button type="button" className="link" onClick={()=>openQuality("actionable")}>{fmt(m.affected)} resources requiring review →</button><span className="sub">{fmt(m.eligible)} applicable · recorded, not live</span></div><div className="coverage-content">
-      <div className="coverage-totals quality-totals">{totals.map(t=><button key={t.key} type="button" className={`quality-total ${t.red&&t.n>1?"quality-red":""}`} onClick={()=>openQuality(t.key)}><b>{fmt(t.n)}</b>{t.label}</button>)}</div>
-      <div className="quality-grid">{qualityFindings(m).filter(f=>!["unmonitored","unknown"].includes(f.key)).map(item=><button type="button" className={`quality-item quality-click ${item.count?(item.priority==="High"?"critical":"warning"):""}`} key={item.key} onClick={()=>openQuality(item.key)}><div><b>{item.label}</b><strong className={item.priority==="High"&&item.count>1?"quality-red-text":""}>{fmt(item.count)}</strong></div><p>{item.action}</p></button>)}</div><p className="quality-footnote">Virtual endpoints, pending scopes and unclassified resources are excluded from monitoring gaps. Managed services use service-level coverage, not host agents. Counts can overlap.</p>
+    return <section className="panel coverage-panel"><div className="panelhead"><h2><DashboardIcon name="recorded"/> Monitoring &amp; data quality</h2><button type="button" className="link" onClick={()=>openQuality("actionable")}>{fmt(m.affected)} resources requiring review →</button><span className="sub">{fmt(m.eligible)} applicable · recorded, not live</span></div><div className="coverage-content">
+      <div className="coverage-totals quality-totals">{totals.map(t=><button key={t.key} type="button" className={`quality-total ${t.red&&t.n>1?"quality-red":""}`} onClick={()=>openQuality(t.key)}><span className="quality-metric-top"><DashboardIcon name={t.key}/><b>{fmt(t.n)}</b></span><span>{t.label}</span></button>)}</div>
+      <div className="quality-grid">{qualityFindings(m).filter(f=>!["unmonitored","unknown"].includes(f.key)).map(item=><button type="button" className={`quality-item quality-click ${item.count?(item.priority==="High"?"critical":"warning"):""}`} key={item.key} onClick={()=>openQuality(item.key)}><div><span className="quality-icon-label"><DashboardIcon name={item.key}/><b>{item.label}</b></span><strong className={item.priority==="High"&&item.count>1?"quality-red-text":""}>{fmt(item.count)}</strong></div><p>{item.action}</p></button>)}</div><p className="quality-footnote">Virtual endpoints, pending scopes and unclassified resources are excluded from monitoring gaps. Managed services use service-level coverage, not host agents. Counts can overlap.</p>
     </div></section>;
   }
 
@@ -646,13 +663,12 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     const l = counts("license"), s = counts("ssl");
     const a = filtered("server");
     const p = filtered("proxy");
-    const priority = (k: Kind) => filtered(k).slice().sort((x, y) => {
-      const rank: Record<string, number> = { Expired: 0, "Expiring soon": 1, Unknown: 2, Active: 3, "No SSL": 4 };
-      return (rank[stateOf(k, x, config)] ?? 9) - (rank[stateOf(k, y, config)] ?? 9);
-    });
+    const dashboardAlerts=allAlerts();
+    const dashboardFindings=balancedFindings(a,duplicates,dashboardAlerts);
+    const dashboardLife=lifecycleRows(filtered("license",false),filtered("ssl",false),dashboardAlerts,r=>stateOf("ssl",r,config)==="No SSL");
     return (
       <>
-        <Head title="Dashboard overview" description={descr.dashboard} />
+        <Head title="Dashboard" description={descr.dashboard} />
         {ScopeBar(<button onClick={() => nav("report", true)}>View report</button>)}
         <div className="summary dashboard-summary">
           <Stat k="server" label="Total resources" n={a.length} sub="On-prem / Cloud" onClick={() => nav("server")} />
@@ -660,18 +676,11 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
           <Stat k="ssl" label="SSL records" n={filtered("ssl").length} sub={`${s.Expired || 0} expired · ${s.Unknown || 0} unknown`} onClick={() => nav("ssl")} />
           <Stat k="proxy" label="Proxy mappings" n={p.length} sub="Connectivity not live-verified" onClick={() => nav("proxy")} />
         </div>
-        <TechnologySummary rows={a} onSelect={selectSummary} selected={{os:osFilter,platform:platformFilter,virtualization:serverTypeFilter,project:projectFilter}} proxyRows={p} onProxyApp={app=>{nav("proxy",true);setAppFilter(app);}} selectedProxyApp={appFilter} />
-        <div className="notice"><b>Inventory snapshot:</b> Click any OS, runtime or project above to open the filtered server list. Alerts are based on recorded expiry dates, not live validation.</div>
-        <div className="dashboard-priority">{AlertPanel()}{CoveragePanel(a)}</div>
-        <div className="panels dashboard-preview-grid">{PanelPreview({k:"license",rows:priority("license")})}{PanelPreview({k:"server",rows:sortedRows("server",a)})}</div>
-        <div className="panels dashboard-preview-grid">
-          <PanelPreview k="ssl" rows={priority("ssl")} />
-          <PanelPreview k="proxy" rows={p} />
-        </div>
-        <section className="panel">
-          <div className="panelhead"><h2><Icon k="report" /> Reports &amp; analytics</h2><button className="link" onClick={() => nav("report", true)}>Explore reports →</button></div>
-          <Charts serverRows={filtered("server", false)} licenseCounts={counts("license")} sslCounts={counts("ssl")} {...chartProps()} />
-        </section>
+        <PrioritySummary findings={dashboardFindings} onOpen={key=>{reportFocus.current=key;nav("report",true);}}/>
+        <div className="rc13-dashboard-overview"><MonitoringVisibility rows={a} duplicates={duplicates} onOpen={openQuality}/><DashboardLifecycle life={dashboardLife} onOpen={level=>{nav("actions",true);setAlertFilter(level);setAlertPage(1);}}/></div>
+        <DashboardValidation findings={dashboardFindings} onOpen={openQuality}/>
+        <h2 className="rc13-section-title">Inventory distribution</h2>
+        <DashboardDistribution rows={a} proxyRows={p} onSelect={selectSummary} onEnvironment={label=>openQuality("env:"+label)} onProxy={label=>{nav("proxy",true);setAppFilter(label==="Unknown"?"":label);}}/>
       </>
     );
   }
@@ -685,12 +694,11 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     return <>
       {!project&&<Head title={titles[k]} description={descr[k]}/>}
       {!project&&ScopeBar()}
-      {!project&&k==="server"&&canEdit&&<ServerImport onImported={reload}/>}
       {k === "license" && <div className="notice"><b>Owner</b> = accountable application/license owner. <b>PIC renewal</b> = person handling renewal.</div>}
       {k === "ssl" && <div className="notice">Add or edit a record to upload files. Certificate metadata is detected automatically. Open Files / Details to inspect existing stored certificates. {s3Ready ? "S3 configured." : "Enable S3 in Settings first."}</div>}
       {expanded&&detailIndex<0&&<p className="notice" role="alert">Record unavailable in the current scope. <button onClick={()=>setExpanded("")}>Close detail</button></p>}
       <section className="panel">
-        <div className="toolbar di-record-toolbar"><b>{titles[k]} records</b>{project&&k==="server"&&<select aria-label="Server Type filter" value={serverTypeFilter} onChange={e=>{setServerTypeFilter(e.target.value);setPg(1);setExpanded("");}}><option value="">All server types</option>{[...new Set(data.server.filter(r=>projectName(r)===project).map(r=>technology(r.virtualization,"platform").family))].sort().map(t=><option key={t}>{t}</option>)}</select>}<select aria-label="Status filter" value={statusFilter} onChange={e=>{setStatusFilter(e.target.value);setPg(1);setExpanded("");}}><option value="">All statuses</option>{statusOpts.map(x=><option key={x}>{x}</option>)}</select><div className="di-record-actions"><>{ExportMenu(k,project?all:undefined)}<ActionBar count={chosen.length} onClear={()=>clearPick(k)}><ActionButton icon="add" label="Add record" disabled={!canEdit||actionBusy} onClick={()=>setModal({kind:k})}/><ActionButton icon="edit" label="Edit selected record" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&setModal({kind:k,id:String(one.id)})}/><ActionButton icon="duplicate" label="Duplicate as new draft" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&copyRecord(k,one)}/><ActionButton icon="detail" label="Show details" disabled={!one} onClick={()=>one&&setExpanded(String(one.id))}/>{k==='ssl'&&<ActionButton icon="download" label={isAdmin?'Download SSL ZIP (certificate, CSR and key)':'Download SSL ZIP (certificate and CSR only)'} disabled={!one||actionBusy} onClick={()=>one&&void downloadSsl(one)}/>}<ActionButton icon="delete" label="Delete selected records" danger disabled={!canEdit||!chosen.length||actionBusy} onClick={()=>void deleteRecords(k,chosen)}/></ActionBar></></div></div>
+        <div className="toolbar di-record-toolbar"><b>{titles[k]} records</b>{project&&k==="server"&&<select aria-label="Server Type filter" value={serverTypeFilter} onChange={e=>{setServerTypeFilter(e.target.value);setPg(1);setExpanded("");}}><option value="">All server types</option>{[...new Set(data.server.filter(r=>projectName(r)===project).map(r=>technology(r.virtualization,"platform").family))].sort().map(t=><option key={t}>{t}</option>)}</select>}<select aria-label="Status filter" value={statusFilter} onChange={e=>{setStatusFilter(e.target.value);setPg(1);setExpanded("");}}><option value="">All statuses</option>{statusOpts.map(x=><option key={x}>{x}</option>)}</select><div className="di-record-actions"><>{!project&&k==="server"&&canEdit&&<ServerImport onImported={reload}/>} {ExportMenu(k,project?all:undefined)}<ActionBar count={chosen.length} onClear={()=>clearPick(k)}><ActionButton icon="add" label="Add record" disabled={!canEdit||actionBusy} onClick={()=>setModal({kind:k})}/><ActionButton icon="edit" label="Edit selected record" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&setModal({kind:k,id:String(one.id)})}/><ActionButton icon="duplicate" label="Duplicate as new draft" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&copyRecord(k,one)}/><ActionButton icon="detail" label="Show details" disabled={!one} onClick={()=>one&&setExpanded(String(one.id))}/>{k==='ssl'&&<ActionButton icon="download" label={isAdmin?'Download SSL ZIP (certificate, CSR and key)':'Download SSL ZIP (certificate and CSR only)'} disabled={!one||actionBusy} onClick={()=>one&&void downloadSsl(one)}/>}<ActionButton icon="delete" label="Delete selected records" danger disabled={!canEdit||!chosen.length||actionBusy} onClick={()=>void deleteRecords(k,chosen)}/></ActionBar></></div></div>
         {DataTable({k,rows:all.slice((cur-1)*SIZE,cur*SIZE),preview:false})}
         <Pagination total={all.length} page={cur} size={SIZE} onPage={p=>{setExpanded("");clearPick(k);setPg(p);}} onSize={size=>{setInventorySize(size);setExpanded("");clearPick(k);setPg(1);}}/>
       </section>
@@ -698,45 +706,32 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   }
 
   function Report() {
-    const a = filtered("server", false), m=qualitySummary(a,duplicates);
+    const a = filtered("server", false);
     const l = filtered("license",false), ssl = filtered("ssl",false);
     const lifecycle=allAlerts();
-    const findings=qualityFindings(m).filter(f=>f.count>0);
-    const reportFindings=[...(["Expired","Expiring soon","Missing expiry","Upcoming"] as const).map(level=>({key:"lifecycle:"+level,label:level+" · License / SSL",count:lifecycle.filter(x=>x.level===level).length,priority:level==="Expired"?"High":"Review",action:level==="Expired"?"Escalate renewal and assess service impact.":level==="Missing expiry"?"Confirm expiry and assign renewal PIC.":"Confirm renewal plan and owner before due date.",owner:"Renewal PIC / owner",open:()=>{nav("actions",true);setAlertFilter(level);setAlertPage(1);}})),...findings.map(f=>({...f,open:()=>openQuality(f.key)}))].filter(f=>f.count>0).sort((x,y)=>Number(y.priority==="High")-Number(x.priority==="High")||y.count-x.count);
+    const reportFindings=balancedFindings(a,duplicates,lifecycle);
+    const life=lifecycleRows(l,ssl,lifecycle,r=>stateOf("ssl",r,config)==="No SSL");
+    const priorities=priorityCounts(reportFindings);
+    const openEvidenceInventory=(key:string)=>{if(key.startsWith("lifecycle:")){nav("actions",true);setAlertFilter(key.slice(10));setAlertPage(1);}else openQuality(key);};
+    const reportOpen=(key:string)=>{if(key==="actionable")openQuality(key);else if(key==="all-records")nav("server",true);else if(["High","Review","Upcoming"].includes(key)||reportFindings.some(f=>f.key===key))focusFinding(key);else openQuality(key);};
     const scope = [env || "All environments", projectFilter || "All projects", appFilter || "All applications", platformFilter || "All platforms", serverTypeFilter && `Server Type: ${serverTypeFilter}`, osFilter && `OS: ${osFilter}`, monitorFilter && `Monitoring: ${monitorFilter}`, qualityFilter && qualityLabel(qualityFilter), query && `Search: ${query}`].filter(Boolean).join(" · ");
-    // Detail register defaults to grouping by project (A–Z) so same-project rows
-    // sit together; within a project, servers are ordered by hostname and node IP.
-    // Explicit column sort from the table headers still wins.
-    const dataset = sortedRows(reportType,filtered(reportType));
-    // Detail register columns: for servers, show the node IP right after the hostname.
-    const detailCols = (() => {
-      const base = cols(reportType, true);
-      if (reportType !== "server") return base;
-      const i = base.findIndex((x) => x[0] === "host");
-      if (i < 0 || base.some((x) => x[0] === "ip")) return base;
-      const out = base.slice(); out.splice(i + 1, 0, ["ip", "IP Node"]); return out;
-    })();
-    const sheet = (number:string,title:string,description:string,body:React.ReactNode) => <section className={"report-sheet sheet-"+number} key={number}><div className="report-sheet-heading"><span>DI WORKSPACE · DIGITAL INFRASTRUCTURE · {number==="04"?"INVENTORY DETAIL REGISTER":"INFRASTRUCTURE MANAGEMENT REPORT"}</span><h2>{number} / {title}</h2><p>{description}</p><small>{scope} · {new Date().toLocaleDateString("en-GB",{timeZone:"Asia/Jakarta"})} WIB</small></div>{body}<div className="report-sheet-footer">Internal use only · {title} · Recorded inventory, not live validation</div></section>;
+    const snapshot=()=>reportSnapshot(a,duplicates,reportFindings,life,scope,new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Jakarta",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()));
+    async function exportReport(format:string){if(format==='pdf'){setReportPrint("unified");return;}if(format==='csv'){exportCSV("server",a);return;}if(exportBusy)return;setExportBusy(true);try{const body:ReportSnapshot=snapshot();const res=await fetch(appPath('/api/report-export'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({format,snapshot:body})});if(!res.ok)throw Error((await res.json().catch(()=>null))?.error||`HTTP ${res.status}`);const url=URL.createObjectURL(await res.blob());const link=document.createElement('a');link.href=url;link.download=`DI-Workspace-Infrastructure-Inventory-Report-${body.date}.${format}`;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('Report export prepared');}catch(e){toast((e as Error).message);}finally{setExportBusy(false);}}
+    const sheet = (number:string,title:string,description:string,body:React.ReactNode) => <section className={"report-sheet sheet-"+number} key={number}><div className="report-sheet-heading"><span>DI WORKSPACE · DIGITAL INFRASTRUCTURE · {"INFRASTRUCTURE INVENTORY REPORT"}</span><h2>{number} / {title}</h2><p>{description}</p><small>{scope} · {new Date().toLocaleDateString("en-GB",{timeZone:"Asia/Jakarta"})} WIB</small></div>{body}<div className="report-sheet-footer">Internal use only · {title} · Recorded inventory, not live validation</div></section>;
     return <div className={"report-page report-book" + (reportPrint ? " print-" + reportPrint : "")}>
       <Head title="Report" description="Prioritized inventory findings, renewal alerts and recommended actions."/>
-      {ScopeBar(<><button onClick={()=>exportCSV(reportType,dataset)}>↓ Export CSV</button><button onClick={()=>setReportPrint("summary")} title="Print summary sheets 01–03 for the selected scope">Print summary (01–03)</button><button className="primary" onClick={()=>setReportPrint("detail")} title="Print the inventory detail register (04) for the selected scope">Print detail (04)</button></>)}
-      {sheet("01","Executive summary & actions","Prioritized findings and recommended actions for the selected scope.",<>
-      <ManagementOverview m={m} total={a.length} lifecycle={lifecycle.length} licenseCount={l.length} sslCount={ssl.length} onOpen={openQuality}/>
-      <section className="panel report-section"><div className="panelhead"><h2>Key findings &amp; recommended actions</h2><span className="sub">Counts may overlap</span></div><div className="tablewrap"><table className="quality-findings"><thead><tr><th>Priority</th><th>Alert / finding</th><th>Records</th><th>Recommended action</th><th>Suggested owner</th></tr></thead><tbody>
-        {reportFindings.map(f=><tr key={f.key}><td><span className={`inventory-flag ${f.priority==="High"?"red":"amber"}`}>{f.priority}</span></td><td>{f.label}</td><td><button type="button" className={`link ${f.priority==="High"&&f.count>1?"quality-red-text":""}`} onClick={f.open}>{fmt(f.count)}</button></td><td>{f.action}</td><td>{f.owner}</td></tr>)}
-      </tbody></table>{!reportFindings.length&&<div className="empty">No recorded actionable findings in this scope. This is not live validation.</div>}</div></section>
-      <p className="quality-footnote">Lifecycle scope (environment, project, application, platform and search only): {fmt(l.length)} license and {fmt(ssl.length)} SSL records. {!l.length&&!ssl.length?"No lifecycle records; expiry risk cannot be assessed.":"Expiry alerts are based on recorded dates."} Monitoring unknown is not confirmed unmonitored. No automatic deletion or IP replacement.</p>
-      </>)}
-      {sheet("02","Monitoring & data quality","Monitoring visibility, inventory completeness and priority projects.",<><ManagementCoverage rows={a} duplicates={duplicates} onOpen={openQuality} onProject={p=>selectSummary("project",p)}/><section className="panel report-section"><div className="panelhead"><h2>Lifecycle alerts</h2><span className="sub">{fmt(lifecycle.length)} alerts</span><button className="link" onClick={()=>{nav("actions",true);setAlertFilter("All");setAlertPage(1);}}>Review alerts →</button></div><div className="quality-scope-strip">{["Expired","Expiring soon","Missing expiry","Upcoming"].map(level=><button key={level} className="link" onClick={()=>{nav("actions",true);setAlertFilter(level);setAlertPage(1);}}>{level}: <b>{fmt(lifecycle.filter(x=>x.level===level).length)}</b></button>)}</div></section></>)}
-      {sheet("03","Inventory distribution","Infrastructure footprint and technology concentration in the selected inventory.",<><ManagementPortfolio rows={a} onEnvironment={e=>openQuality("env:"+e)} onProject={p=>selectSummary("project",p)} onServerType={v=>selectSummary("virtualization",v)} onOS={v=>selectSummary("os",v)} onPlatform={v=>selectSummary("platform",v)}/><p className="quality-footnote">Top categories only; platform memberships can exceed resource count. Full records remain available in Inventory detail and CSV. Counts are inventory records, not unique physical hosts or service availability.</p></>)}
-      {sheet("04","Inventory detail","Selected dataset: complete printable register with repeating column headers. CSV provides the same filtered records for further analysis.",<section className="panel report-section"><div className="toolbar"><b>Report dataset</b><select aria-label="Report dataset" value={reportType} onChange={e=>{setReportType(e.target.value as Kind);setSortKey("");}}>{(Object.keys(data) as Kind[]).map(k=><option key={k} value={k}>{titles[k]}</option>)}</select><span className="count">{fmt(dataset.length)} records · print includes all</span></div><div className="report-dataset-label">{titles[reportType]} · {fmt(dataset.length)} records</div><div className="report-screen-only"><PagedRows rows={dataset} key={reportType+projectFilter+appFilter+platformFilter+env+query+qualityFilter+monitorFilter+osFilter+serverTypeFilter}>{paged=>DataTable({k:reportType,rows:paged,preview:true,columns:detailCols})}</PagedRows></div><div className="report-print-only">{DataTable({k:reportType,rows:dataset,preview:true,columns:detailCols})}</div></section>)}
+      {ScopeBar(<details className="export-menu"><summary className="primary flat-icon-label" aria-label="Export report"><ActionGlyph icon="download"/>Export report</summary><div>{[['pptx','PowerPoint (.pptx)'],['docx','Word (.docx)'],['xlsx','Excel (.xlsx)'],['pdf','PDF (print report)'],['csv','CSV (server inventory)']].map(([format,label])=><button key={format} disabled={exportBusy} onClick={e=>{e.currentTarget.closest('details')?.removeAttribute('open');void exportReport(format);}}><DocumentFileIcon name={'report.'+format}/> {label}</button>)}</div></details>)}
+      {sheet("01","Executive summary","Recorded strengths, exceptions and recommended management focus.",<><BalancedOverview rows={a} duplicates={duplicates} findings={reportFindings} life={life} onOpen={reportOpen}/><Assessment rows={a} duplicates={duplicates} onOpen={openQuality}/></>)}
+      {sheet("02","License & SSL lifecycle","Full recorded lifecycle, including unexpired records and upcoming renewals.",<LifecycleAssessment life={life} onRecord={review}/>)}
+      {sheet("03","Findings & recommended actions","Priority, cases, evidence and recommended owner.",<><section className="panel report-section evidence-summary" id={evidenceTarget("summary")} tabIndex={-1}><div className="panelhead"><h2>Key findings &amp; recommended actions</h2><span className="sub">Categories may overlap</span></div><div className="evidence-quick-links no-print">{(['High','Review','Upcoming'] as const).map(p=><button key={p} type="button" className={'evidence-priority-link '+p.toLowerCase()} onClick={()=>focusFinding(p)}>{p} · {priorities[p]} cases →</button>)}<button type="button" onClick={()=>focusFinding("all")}>All evidence ↓</button></div><div className="tablewrap"><table className="quality-findings"><thead><tr><th>Finding ID</th><th>Priority</th><th>Finding</th><th>Cases / records</th><th>Recommended action</th><th>Suggested owner</th></tr></thead><tbody>{reportFindings.map(f=><tr key={f.key}><td>{f.id}</td><td><button type="button" className={'evidence-priority-link '+f.priority.toLowerCase()} onClick={()=>focusFinding(f.priority)}>{f.priority}</button></td><td><button className="link" onClick={()=>focusFinding(f.key)}>{f.label}</button></td><td><button className="link" onClick={()=>focusFinding(f.key)}>{f.cases} / {f.count} →</button></td><td>{f.action}</td><td>{f.owner}</td></tr>)}</tbody></table>{!reportFindings.length&&<div className="empty">No recorded findings in this scope.</div>}</div></section><ReportFindings findings={reportFindings} onRecord={review} onInventory={openEvidenceInventory} scope={scope}/></>)}
+      {sheet("04","Inventory distribution","Technology and project distribution in the selected scope.",<><ManagementPortfolio rows={a} onEnvironment={e=>openQuality("env:"+e)} onProject={p=>selectSummary("project",p)} onServerType={v=>selectSummary("virtualization",v)} onOS={v=>selectSummary("os",v)} onPlatform={v=>selectSummary("platform",v)}/><p className="quality-footnote">Platform membership may exceed inventory count. Excel includes full inventory and lifecycle registers. Inventory records are not unique physical hosts.</p></>)}
       <p className="report-footer">Source: DI Workspace · counts reflect recorded data and the selected filters. Monitoring and lifecycle data are not live validation.</p>
     </div>;
   }
 
-  function ToolsView() {
+  function ToolsView(project?:string) {
     const q = query.trim().toLowerCase();
-    const shown = tools.filter((t) => !q || `${t.name} ${t.category} ${t.url}`.toLowerCase().includes(q));
+    const shown = tools.filter((t) => (!project||t.project===project) && (!q || `${t.name} ${t.category} ${t.url} ${t.project||""}`.toLowerCase().includes(q)));
     const open = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
     const chosen=shown.filter(t=>picked("tools").includes(t.id)),one=chosen.length===1?chosen[0]:undefined;
     // Clean, read-only list by default. Editors toggle "Manage" to reveal
@@ -748,7 +743,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
         <ActionButton icon="add" label="Add tool" disabled={!canEdit||actionBusy} onClick={()=>openToolModal()}/>
         <ActionButton icon="edit" label="Edit tool" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&openToolModal(one.id)}/>
         <ActionButton icon="duplicate" label="Duplicate tool" disabled={!canEdit||!one||actionBusy} onClick={()=>{if(one){setToolLogo(one.logo);setToolModal({copy:one});}}}/>
-        <ActionButton icon="detail" label="Tool details" disabled={!one} onClick={()=>one&&setters.setDetail({detailId:one.id})}/>
+        {!project&&<ActionButton icon="detail" label="Tool details" disabled={!one} onClick={()=>one&&setters.setDetail({detailId:one.id})}/>}
         <ActionButton icon="open" label="Open tool" disabled={!one} onClick={()=>one&&open(one.url)}/>
         <ActionButton icon="delete" label="Delete selected tool" danger disabled={!canEdit||!one||actionBusy} onClick={()=>one&&void removeTool(one)}/>
         <button type="button" className="di-tool-manage-toggle active" onClick={leaveManage}>Done</button>
@@ -756,21 +751,21 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     ) : (
       <div className="di-action-bar">
         <ActionButton icon="add" label="Add tool" disabled={!canEdit||actionBusy} onClick={()=>openToolModal()}/>
-        <button type="button" className="di-tool-manage-toggle" onClick={()=>setManageTools(true)}>Manage</button>
+        <ActionButton icon="manage" label="Manage tools" pressed={manageTools} onClick={()=>setManageTools(true)}/>
       </div>
     );
     return (
       <>
-        <Head title={titles.tools} description={descr.tools} actions={actions} />
+        {project?<div className="toolbar di-record-toolbar"><b>Tools · {project}</b><div className="di-record-actions">{actions}</div></div>:<Head title={titles.tools} description={descr.tools} actions={actions} />}
         {tools.length === 0 ? (
           <div className="empty">No tools yet.{canEdit ? " Click " : " Ask an editor to use "}<b>the add icon</b> to add one (logo, name &amp; link).</div>
         ) : shown.length === 0 ? (
-          <div className="empty">No tools match “{query}”.</div>
+          <div className="empty">{project&&!q?"No tools linked to this project.":`No tools match “${query}”.`}</div>
         ) : (
           <section className="panel toolsection">
 
             <PagedRows rows={shown} onChange={()=>clearPick("tools")} key={query}>{paged=><div className="tablewrap"><table className="di-tool-directory">
-              <thead><tr>{manage && <th className="di-select-col"/>}<th>Application name</th><th>URL</th><th>Tag</th></tr></thead>
+              <thead><tr>{manage && <th className="di-select-col"/>}<th>Application name</th><th>Project</th><th>URL</th><th>Tag</th></tr></thead>
               <tbody>{paged.map((t) => (
                 <tr key={t.id}>
                   {manage && <td className="di-select-col"><SelectionBox label={`Select ${t.name}`} checked={picked("tools").includes(t.id)} onChange={v=>setSelection(old=>({...old,tools:v?[t.id]:[]}))}/></td>}
@@ -781,7 +776,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
                         : <span className="toolinitial">{t.name.slice(0, 2).toUpperCase()}</span>}
                     </span><strong>{t.name}</strong>
                   </a></td>
-                  <td><a className="toolrow-url" href={t.url} target="_blank" rel="noopener noreferrer">{t.url}</a></td>
+                  <td>{t.project?<button type="button" className="link" onClick={()=>openProject(t.project!)}>{t.project}</button>:<span className="sub">Unassigned</span>}</td><td><a className="toolrow-url" href={t.url} target="_blank" rel="noopener noreferrer">{t.url}</a></td>
                   <td>{t.category.trim() && <span className="kc-tag category">{t.category.trim()}</span>}</td>
                 </tr>
               ))}</tbody>
@@ -983,8 +978,9 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     );
     return (
       <>
-        <Head title="User Management" description="Role-based access control · local and directory accounts" actions={<ActionBar count={one?1:0} onClear={()=>clearPick('users')}><ActionButton icon="add" label="Add user" disabled={!isAdmin} onClick={()=>setUserEdit('new')}/><ActionButton icon="edit" label="Edit user" disabled={!isAdmin||!one} onClick={()=>one&&setUserEdit(one.id)}/><ActionButton icon="detail" label="User details" disabled={!one} onClick={()=>one&&setters.setDetail({detailId:one.id})}/><ActionButton icon="lock" label={one?.status==='Inactive'?'Activate account':'Deactivate account'} disabled={!isAdmin||!one||one.id===user.id} onClick={()=>one&&void changeUserStatus(one)}/><ActionButton icon="delete" label="Delete local account" danger disabled={!isAdmin||!one||one.id===user.id||one.source==='ldap'} onClick={async()=>{if(one&&await ask({title:'Delete local user',message:`Delete ${one.username}?`,confirmLabel:'Delete',danger:true})){try{await api.removeUser(one.id);setUsers(p=>p.filter(x=>x.id!==one.id));clearPick('users');toast('User deleted');}catch(e){toast((e as Error).message);}}}}/></ActionBar>} />
-        <div className="notice">Admin manages settings, users and inventory. Editor manages inventory and uploads. Viewer is read-only. Access is enforced by the server on every request.</div>
+        <Head title="User Management" description="Role-based access control · local and directory accounts" actions={userTab==="users"?<ActionBar count={one?1:0} onClear={()=>clearPick('users')}><ActionButton icon="add" label="Add user" disabled={!isAdmin} onClick={()=>setUserEdit('new')}/><ActionButton icon="edit" label="Edit user" disabled={!isAdmin||!one} onClick={()=>one&&setUserEdit(one.id)}/><ActionButton icon="detail" label="User details" disabled={!one} onClick={()=>one&&setters.setDetail({detailId:one.id})}/><ActionButton icon="lock" label={one?.status==='Inactive'?'Activate account':'Deactivate account'} disabled={!isAdmin||!one||one.id===user.id} onClick={()=>one&&void changeUserStatus(one)}/><ActionButton icon="delete" label="Delete local account" danger disabled={!isAdmin||!one||one.id===user.id||one.source==='ldap'} onClick={async()=>{if(one&&await ask({title:'Delete local user',message:`Delete ${one.username}?`,confirmLabel:'Delete',danger:true})){try{await api.removeUser(one.id);setUsers(p=>p.filter(x=>x.id!==one.id));clearPick('users');toast('User deleted');}catch(e){toast((e as Error).message);}}}}/></ActionBar>:undefined} />
+        <div className="workspace-tabs" role="tablist" aria-label="User management"><button role="tab" aria-selected={userTab==="users"} className={userTab==="users"?"chosen":""} onClick={()=>setUserTab("users")}>Users</button><button role="tab" aria-selected={userTab==="matrix"} className={userTab==="matrix"?"chosen":""} onClick={()=>{setUserEdit("");clearPick("users");setUserTab("matrix");}}>Role Matrix</button></div>
+        {userTab==="users"&&<><div className="notice">Admin manages settings, users and inventory. Editor write access follows Role Matrix and existing project permissions. Viewer is read-only. Access is enforced by the server on every request.</div>
         <section className="panel">
           <div className="panelhead"><h2>User list · {rows.length}</h2></div>
           <PagedRows rows={rows} onChange={()=>clearPick("users")} key={query+userSort.key+String(userSort.asc)}>{paged=><div className="tablewrap">
@@ -1006,18 +1002,8 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
             </table>
           </div>}</PagedRows>
           {userEdit&&<div className="overlay" style={{justifyContent:"center",alignItems:"center"}}><section className="di-action-dialog user-edit-dialog" role="dialog" aria-modal="true" aria-label="User form"><header><h2>{userEdit==="new"?"Add user":"Edit user"}</h2><ActionButton icon="close" label="Close" onClick={()=>setUserEdit("")}/></header><div className="di-dialog-body">{userForm(users.find(u=>u.id===userEdit)||{},userEdit==="new")}</div></section></div>}
-        </section>
-        <section className="panel" style={{ marginTop: 10 }}>
-          <div className="panelhead"><h2>Role permission matrix</h2></div>
-          <table>
-            <thead><tr><th>Permission</th><th>Admin</th><th>Editor</th><th>Viewer</th></tr></thead>
-            <tbody>
-              {[["View inventory / reports", "✓", "✓", "✓"], ["Edit inventory / renewal", "✓", "✓", "—"], ["Upload diagrams / certificate files", "✓", "✓", "—"], ["Manage users / roles", "✓", "—", "—"], ["Configure LDAP / SMTP / S3", "✓", "—", "—"]].map((r, i) => (
-                <tr key={i}>{r.map((x, j) => <td key={j}>{x}</td>)}</tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
+        </section></>}
+        {userTab==="matrix"&&isAdmin&&<RoleMatrix/>}
       </>
     );
   }
@@ -1083,12 +1069,12 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
             {(sidebarCollapsed||!closedGroups.includes(g.label))&&g.items.map(k=><button key={k} title={titles[k]} aria-label={titles[k]} aria-current={page===k?"page":undefined} className={`nav ${page===k?"active":""}`} onClick={()=>nav(k)}><Icon k={k}/><span className="nav-text">{titles[k]}</span></button>)}
           </div>)}
         </nav>
-        <div className="sidebarfooter"><b>Digital Infrastructure</b><br />Infrastructure Workspace<br />Version 2.0.0 RC6</div>
+        <div className="sidebarfooter"><b>Digital Infrastructure</b><br />Infrastructure Workspace<br />Version 2.0.0 RC14</div>
       </aside>
       <div>
         <header className="top" ref={headerRef}>
           <button className="sidebar-toggle" aria-label={sidebarCollapsed ? "Expand navigation" : "Collapse navigation"} aria-controls="sidebar" aria-expanded={sidebarOpen || !sidebarCollapsed} onClick={()=>{if(window.matchMedia("(max-width: 700px)").matches) setSidebarOpen(v=>!v); else setSidebarCollapsed(v=>!v);}}>☰</button>
-          <h1 className="top-title">{page === "dashboard" ? "Dashboard overview" : titles[page]}</h1>
+          <h1 className="top-title">{page === "dashboard" ? "Dashboard" : titles[page]}</h1>
           <span className="spacer"/>
           <div className="search" id="searchbox"><span><Icon k="search"/></span><input value={query} onChange={e=>{setQuery(e.target.value);setPg(1);setExpanded("");}} placeholder={projectKind?"Search project records…":page==="projects"||page==="documents"?"Search projects…":"Search inventory…"} aria-label={page==="projects"||page==="documents"?"Search projects":"Search inventory"}/>{query && <button className="clearx" aria-label="Clear search" onClick={()=>{setQuery("");setPg(1);}}>✕</button>}</div>
           <button aria-label="Notifications" title={`${lifecycleAlertCount} lifecycle alerts · ${affectedResourceCount} resources requiring review (current scope)`} onClick={notifications}><Icon k="bell" /> <b style={{ fontSize: 11, color: alertCount>1?"#b42318":"#966900" }}>{alertCount}</b></button>
@@ -1116,7 +1102,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
             <>
               {page === "dashboard" && Dashboard()}
               {page === "actions" && <><Head title="Action Center" description="Recorded lifecycle alerts and inventory quality"/>{ScopeBar()}{AlertPanel()}{CoveragePanel(filtered("server",false))}</>}
-              {(page === "projects" || page === "documents") && <Workspace key={page} projectNames={projectNames} onDirectoryChange={refreshProjects} tools={tools} data={data} diagrams={diagrams} isAdmin={isAdmin} canEdit={canEdit} mode={page} query={query} initialProject={workspaceProject} onProject={n=>{setQuery('');setWorkspaceProject(n);}} activeTab={workspaceTab} onTab={t=>{setQuery('');setWorkspaceTab(t);}} location={route} onLocation={setters.setDetail} onNavigate={(destination,project)=>{clearFilters();nav(destination,true);setProjectFilter(project);}} renderRecords={(k,project)=>ListPage({k,project})} renderDiagrams={project=><DiagramView key={project} drawioUrl={drawioUrl} projectNames={projectNames} diagrams={diagrams.filter(d=>d.project===project)} env="" projectFilter={project} appFilter="" platformFilter="" query={query} selectedId={selectedDiagram} setSelectedId={setSelectedDiagram} canEdit={canEdit} onAdd={addDiagram} onUpdateMeta={updateDiagram} onRemove={removeDiagram} toast={toast} confirm={ask} embeddedProject onProject={openProject}/>}/>}
+              {(page === "projects" || page === "documents") && <Workspace key={page} projectNames={projectNames} onDirectoryChange={refreshProjects} tools={tools} data={data} diagrams={diagrams} isAdmin={isAdmin} canEdit={canEdit} mode={page} query={query} initialProject={workspaceProject} onProject={n=>{setQuery('');setWorkspaceProject(n);}} activeTab={workspaceTab} onTab={t=>{setQuery('');setWorkspaceTab(t);}} location={route} onLocation={setters.setDetail} onNavigate={(destination,project)=>{clearFilters();nav(destination,true);setProjectFilter(project);}} renderTools={project=>ToolsView(project)} renderRecords={(k,project)=>ListPage({k,project})} renderDiagrams={project=><DiagramView key={project} drawioUrl={drawioUrl} projectNames={projectNames} diagrams={diagrams.filter(d=>d.project===project)} env="" projectFilter={project} appFilter="" platformFilter="" query={query} selectedId={selectedDiagram} setSelectedId={setSelectedDiagram} canEdit={canEdit} onAdd={addDiagram} onUpdateMeta={updateDiagram} onRemove={removeDiagram} toast={toast} confirm={ask} embeddedProject onProject={openProject}/>}/>}
               {(page === "incidents" || page === "wiki") && <KnowledgeCenter key={page} mode={page === "incidents" ? "incident" : "wiki"} canEdit={canEdit} query={query} projects={projectNames} location={route} onLocation={setters.setDetail}/>}
               {page === "meetings" && <MeetingCenter isAdmin={isAdmin} canEdit={canEdit} projects={projectNames} detailId={route.detailId} onDetail={id=>setters.setDetail({detailId:id})}/>}
               {page === "audit" && isAdmin && <InventoryAudit/>}
@@ -1166,7 +1152,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
               <div className="fields">
                 <label className="field wide">Tool name<input name="name" required defaultValue={t?.name || ""} placeholder="e.g. Jenkins Dev" /></label>
                 <label className="field wide">Link (URL)<input name="url" required defaultValue={t?.url || ""} placeholder="https://jenkins.dev.corp.local" /></label>
-                <label className="field wide">Tag <span className="sub">(optional — shown as a tag on the right of the list)</span><input name="category" defaultValue={t?.category || ""} placeholder="e.g. Jenkins, OCP CaaS" /></label>
+                <label className="field wide">Project<select name="project" defaultValue={t?.project??(page==="projects"&&workspaceTab==="Tools"?workspaceProject:"")}><option value="">Unassigned</option>{projectNames.filter(n=>n!=="Unassigned").map(n=><option key={n}>{n}</option>)}</select></label><label className="field wide">Tag <span className="sub">(optional — shown as a tag on the right of the list)</span><input name="category" defaultValue={t?.category || ""} placeholder="e.g. Jenkins, OCP CaaS" /></label>
               </div>
               <div className="drawerfoot">
                 <button type="button" onClick={() => { setToolModal(null); setToolLogo(""); }}>Cancel</button>

@@ -8,7 +8,7 @@ import { guard } from "@/lib/auth";
 export const dynamic = "force-dynamic";
 
 export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const g = await guard("Editor");
+  const g = await guard("Editor", "diagrams");
   if (!g.ok) return g.res;
   const { id } = await ctx.params;
   const b = await req.json();
@@ -38,7 +38,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
 }
 
 export async function DELETE(_req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const g = await guard("Editor");
+  const g = await guard("Editor", "diagrams");
   if (!g.ok) return g.res;
   const { id } = await ctx.params;
   await prisma.diagram.delete({ where: { id } });

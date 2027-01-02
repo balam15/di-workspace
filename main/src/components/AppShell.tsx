@@ -375,7 +375,9 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     return sortKey ? rows.slice().sort((a,b) => compareValues(sortValue(k,a,sortKey), sortValue(k,b,sortKey), ascending) || (k === "server" ? projectOrder(a,b) : 0)) : k === "server" ? rows.slice().sort(projectOrder) : rows.slice();
   }
   function fieldInputs(k: Kind, r: Rec) {
-    const fields=(fieldsets[k] as FieldDef[]).map(([key,label,type]):FieldDef=>{const caption=k==='license'&&key==='app'?'Product':k==='license'&&key==='type'?'License type / SKU':k==='ssl'&&key==='type'?'Certificate scope':label;return type===undefined?[key,caption]:[key,caption,type];});
+    const vipForm=k==="proxy"&&(String(r.recordType)==="vip"||proxyTab==="vip");
+    const defs:FieldDef[]=vipForm?[["project","Project"],["app","Application"],["name","Connection name"],["type","Type",["Incoming","Outgoing"]],["vip","VIP"],["env","Environment"],["status","Status",["Unverified","Verified","Inactive","Down"]],["remark","Remark","long"]]:(fieldsets[k] as FieldDef[]);
+    const fields=defs.map(([key,label,type]):FieldDef=>{const caption=k==='license'&&key==='app'?'Product':k==='license'&&key==='type'?'License type / SKU':k==='ssl'&&key==='type'?'Certificate scope':label;return type===undefined?[key,caption]:[key,caption,type];});
     if(k==='ssl')fields.splice(fields.findIndex(x=>x[0]==='type')+1,0,['trustType','Trust type',[...SSL_TRUST_TYPES]]);
     return fields.map(([key, label, type]) => {
       const cur = r[key] != null ? String(r[key]) : "";

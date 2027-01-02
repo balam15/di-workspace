@@ -261,6 +261,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
       if (typeof v.env === "string") v.env = v.env.toUpperCase();
       Object.assign(v, monitoringRecord(new FormData(form).getAll("monitoringTools"), v.monitoringStatus));
     }
+    if (k === "proxy") v.recordType = typeof base.recordType === "string" && base.recordType ? base.recordType : (proxyTab === "vip" ? "vip" : "connection");
     return v;
   }
 
@@ -663,7 +664,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   function Dashboard() {
     const l = counts("license"), s = counts("ssl");
     const a = filtered("server");
-    const p = filtered("proxy");
+    const p = filtered("proxy").filter(r=>String(r.recordType??"")!=="vip");
     const dashboardAlerts=allAlerts();
     const dashboardFindings=balancedFindings(a,duplicates,dashboardAlerts);
     const dashboardLife=lifecycleRows(filtered("license",false),filtered("ssl",false),dashboardAlerts,r=>stateOf("ssl",r,config)==="No SSL");
@@ -690,7 +691,8 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
     const scoped=project?data[k].filter(r=>projectName(r)===project&&(!query||Object.values(r).some(v=>String(v).toLowerCase().includes(query.toLowerCase())))&&(!statusFilter||stateOf(k,r,config)===statusFilter)&& (k!=="server"||(!serverTypeFilter||technology(r.virtualization,"platform").family===serverTypeFilter))):filtered(k);
     const vipView = k === "proxy" && !project && proxyTab === "vip";
     const vipCols: [string, string][] = [["project","Project"],["app","Application"],["name","Connection"],["type","Type"],["vip","VIP"]];
-    const all = sortedRows(k, vipView ? scoped.filter((r) => String(r.vip ?? "").trim()) : scoped);
+    const proxyScoped = k === "proxy" ? scoped.filter((r) => (String(r.recordType ?? "") === "vip") === vipView) : scoped;
+    const all = sortedRows(k, proxyScoped);
     const n = Math.max(1,Math.ceil(all.length/SIZE)), detailIndex=expanded?all.findIndex(r=>String(r.id)===expanded):-1, cur=detailIndex>=0?Math.floor(detailIndex/SIZE)+1:Math.min(pg,n);
     const statusOpts=[...new Set(data[k].map(r=>stateOf(k,r,config)))].sort();
     const chosen=all.slice((cur-1)*SIZE,cur*SIZE).filter(r=>picked(k).includes(String(r.id))),one=chosen.length===1?chosen[0]:undefined;
@@ -702,7 +704,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
       {k === "ssl" && <div className="notice">Add or edit a record to upload files. Certificate metadata is detected automatically. Open Files / Details to inspect existing stored certificates. {s3Ready ? "S3 configured." : "Enable S3 in Settings first."}</div>}
       {expanded&&detailIndex<0&&<p className="notice" role="alert">Record unavailable in the current scope. <button onClick={()=>setExpanded("")}>Close detail</button></p>}
       <section className="panel">
-        <div className="toolbar di-record-toolbar"><b>{titles[k]} records</b>{project&&k==="server"&&<select aria-label="Server Type filter" value={serverTypeFilter} onChange={e=>{setServerTypeFilter(e.target.value);setPg(1);setExpanded("");}}><option value="">All server types</option>{[...new Set(data.server.filter(r=>projectName(r)===project).map(r=>technology(r.virtualization,"platform").family))].sort().map(t=><option key={t}>{t}</option>)}</select>}<select aria-label="Status filter" value={statusFilter} onChange={e=>{setStatusFilter(e.target.value);setPg(1);setExpanded("");}}><option value="">All statuses</option>{statusOpts.map(x=><option key={x}>{x}</option>)}</select><div className="di-record-actions"><>{!project&&k==="server"&&canEdit&&<ServerImport onImported={reload}/>} {ExportMenu(k,project?all:undefined)}<ActionBar count={chosen.length} onClear={()=>clearPick(k)}><ActionButton icon="add" label="Add record" disabled={!canEdit||actionBusy} onClick={()=>setModal({kind:k})}/><ActionButton icon="edit" label="Edit selected record" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&setModal({kind:k,id:String(one.id)})}/><ActionButton icon="duplicate" label="Duplicate as new draft" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&copyRecord(k,one)}/><ActionButton icon="detail" label="Show details" disabled={!one} onClick={()=>one&&setExpanded(String(one.id))}/>{k==='ssl'&&<ActionButton icon="download" label={isAdmin?'Download SSL ZIP (certificate, CSR and key)':'Download SSL ZIP (certificate and CSR only)'} disabled={!one||actionBusy} onClick={()=>one&&void downloadSsl(one)}/>}<ActionButton icon="delete" label="Delete selected records" danger disabled={!canEdit||!chosen.length||actionBusy} onClick={()=>void deleteRecords(k,chosen)}/></ActionBar></></div></div>
+        <div className="toolbar di-record-toolbar"><b>{vipView?"VIP inventory":`${titles[k]} records`}</b>{project&&k==="server"&&<select aria-label="Server Type filter" value={serverTypeFilter} onChange={e=>{setServerTypeFilter(e.target.value);setPg(1);setExpanded("");}}><option value="">All server types</option>{[...new Set(data.server.filter(r=>projectName(r)===project).map(r=>technology(r.virtualization,"platform").family))].sort().map(t=><option key={t}>{t}</option>)}</select>}<select aria-label="Status filter" value={statusFilter} onChange={e=>{setStatusFilter(e.target.value);setPg(1);setExpanded("");}}><option value="">All statuses</option>{statusOpts.map(x=><option key={x}>{x}</option>)}</select><div className="di-record-actions"><>{!project&&k==="server"&&canEdit&&<ServerImport onImported={reload}/>} {ExportMenu(k,(project||k==="proxy")?all:undefined)}<ActionBar count={chosen.length} onClear={()=>clearPick(k)}><ActionButton icon="add" label="Add record" disabled={!canEdit||actionBusy} onClick={()=>setModal({kind:k})}/><ActionButton icon="edit" label="Edit selected record" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&setModal({kind:k,id:String(one.id)})}/><ActionButton icon="duplicate" label="Duplicate as new draft" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&copyRecord(k,one)}/><ActionButton icon="detail" label="Show details" disabled={!one} onClick={()=>one&&setExpanded(String(one.id))}/>{k==='ssl'&&<ActionButton icon="download" label={isAdmin?'Download SSL ZIP (certificate, CSR and key)':'Download SSL ZIP (certificate and CSR only)'} disabled={!one||actionBusy} onClick={()=>one&&void downloadSsl(one)}/>}<ActionButton icon="delete" label="Delete selected records" danger disabled={!canEdit||!chosen.length||actionBusy} onClick={()=>void deleteRecords(k,chosen)}/></ActionBar></></div></div>
         {DataTable({k,rows:all.slice((cur-1)*SIZE,cur*SIZE),preview:false,columns:vipView?vipCols:undefined})}
         <Pagination total={all.length} page={cur} size={SIZE} onPage={p=>{setExpanded("");clearPick(k);setPg(p);}} onSize={size=>{setInventorySize(size);setExpanded("");clearPick(k);setPg(1);}}/>
       </section>

@@ -190,6 +190,7 @@ const baseFieldsets: Record<Kind, FieldDef[]> = {
     ["dest", "Destination hostname", "long"],
     ["destIP", "Destination IP", "long"],
     ["destNAT", "NAT destination IP"],
+    ["vip", "VIP"],
     ["protocol", "Protocol"],
     ["port", "Port"],
     ["type", "Connection type"],

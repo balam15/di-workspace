@@ -71,6 +71,7 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
   const headerRef=useRef<HTMLElement>(null);
   useEffect(()=>{const header=headerRef.current;if(!header)return;const update=()=>header.parentElement?.style.setProperty("--di-top-height",`${Math.ceil(header.getBoundingClientRect().height)}px`);update();const observer=new ResizeObserver(update);observer.observe(header);return()=>observer.disconnect();},[]);
   const [userTab,setUserTab]=useState<"users"|"matrix">("users");
+  const [proxyTab,setProxyTab]=useState<"connections"|"vip">("connections");
   const [userSort, setUserSort] = useState({ key: "username", asc: true });
   const projectKind=(page==='projects'||page==='documents')&&workspaceProject?({Inventory:'server',License:'license',SSL:'ssl','Proxy MBB':'proxy'} as Record<string,Kind>)[workspaceTab]:undefined;
   useEffect(()=>{setSelection({});},[page,workspaceProject,workspaceTab]);
@@ -687,19 +688,22 @@ export default function AppShell({ user, drawioUrl }: { user: SessionUser; drawi
 
   function ListPage({ k, project }: { k: Kind; project?:string }) {
     const scoped=project?data[k].filter(r=>projectName(r)===project&&(!query||Object.values(r).some(v=>String(v).toLowerCase().includes(query.toLowerCase())))&&(!statusFilter||stateOf(k,r,config)===statusFilter)&& (k!=="server"||(!serverTypeFilter||technology(r.virtualization,"platform").family===serverTypeFilter))):filtered(k);
-    const all = sortedRows(k,scoped);
+    const vipView = k === "proxy" && !project && proxyTab === "vip";
+    const vipCols: [string, string][] = [["project","Project"],["app","Application"],["name","Connection"],["type","Type"],["vip","VIP"]];
+    const all = sortedRows(k, vipView ? scoped.filter((r) => String(r.vip ?? "").trim()) : scoped);
     const n = Math.max(1,Math.ceil(all.length/SIZE)), detailIndex=expanded?all.findIndex(r=>String(r.id)===expanded):-1, cur=detailIndex>=0?Math.floor(detailIndex/SIZE)+1:Math.min(pg,n);
     const statusOpts=[...new Set(data[k].map(r=>stateOf(k,r,config)))].sort();
     const chosen=all.slice((cur-1)*SIZE,cur*SIZE).filter(r=>picked(k).includes(String(r.id))),one=chosen.length===1?chosen[0]:undefined;
     return <>
       {!project&&<Head title={titles[k]} description={descr[k]}/>}
+      {k==="proxy"&&!project&&<div className="workspace-tabs" role="tablist" aria-label="Proxy MBB"><button role="tab" aria-selected={proxyTab==="connections"} className={proxyTab==="connections"?"chosen":""} onClick={()=>{setProxyTab("connections");setPg(1);clearPick("proxy");setExpanded("");}}>Connections</button><button role="tab" aria-selected={proxyTab==="vip"} className={proxyTab==="vip"?"chosen":""} onClick={()=>{setProxyTab("vip");setPg(1);clearPick("proxy");setExpanded("");}}>VIP List</button></div>}
       {!project&&ScopeBar()}
       {k === "license" && <div className="notice"><b>Owner</b> = accountable application/license owner. <b>PIC renewal</b> = person handling renewal.</div>}
       {k === "ssl" && <div className="notice">Add or edit a record to upload files. Certificate metadata is detected automatically. Open Files / Details to inspect existing stored certificates. {s3Ready ? "S3 configured." : "Enable S3 in Settings first."}</div>}
       {expanded&&detailIndex<0&&<p className="notice" role="alert">Record unavailable in the current scope. <button onClick={()=>setExpanded("")}>Close detail</button></p>}
       <section className="panel">
         <div className="toolbar di-record-toolbar"><b>{titles[k]} records</b>{project&&k==="server"&&<select aria-label="Server Type filter" value={serverTypeFilter} onChange={e=>{setServerTypeFilter(e.target.value);setPg(1);setExpanded("");}}><option value="">All server types</option>{[...new Set(data.server.filter(r=>projectName(r)===project).map(r=>technology(r.virtualization,"platform").family))].sort().map(t=><option key={t}>{t}</option>)}</select>}<select aria-label="Status filter" value={statusFilter} onChange={e=>{setStatusFilter(e.target.value);setPg(1);setExpanded("");}}><option value="">All statuses</option>{statusOpts.map(x=><option key={x}>{x}</option>)}</select><div className="di-record-actions"><>{!project&&k==="server"&&canEdit&&<ServerImport onImported={reload}/>} {ExportMenu(k,project?all:undefined)}<ActionBar count={chosen.length} onClear={()=>clearPick(k)}><ActionButton icon="add" label="Add record" disabled={!canEdit||actionBusy} onClick={()=>setModal({kind:k})}/><ActionButton icon="edit" label="Edit selected record" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&setModal({kind:k,id:String(one.id)})}/><ActionButton icon="duplicate" label="Duplicate as new draft" disabled={!canEdit||!one||actionBusy} onClick={()=>one&&copyRecord(k,one)}/><ActionButton icon="detail" label="Show details" disabled={!one} onClick={()=>one&&setExpanded(String(one.id))}/>{k==='ssl'&&<ActionButton icon="download" label={isAdmin?'Download SSL ZIP (certificate, CSR and key)':'Download SSL ZIP (certificate and CSR only)'} disabled={!one||actionBusy} onClick={()=>one&&void downloadSsl(one)}/>}<ActionButton icon="delete" label="Delete selected records" danger disabled={!canEdit||!chosen.length||actionBusy} onClick={()=>void deleteRecords(k,chosen)}/></ActionBar></></div></div>
-        {DataTable({k,rows:all.slice((cur-1)*SIZE,cur*SIZE),preview:false})}
+        {DataTable({k,rows:all.slice((cur-1)*SIZE,cur*SIZE),preview:false,columns:vipView?vipCols:undefined})}
         <Pagination total={all.length} page={cur} size={SIZE} onPage={p=>{setExpanded("");clearPick(k);setPg(p);}} onSize={size=>{setInventorySize(size);setExpanded("");clearPick(k);setPg(1);}}/>
       </section>
     </>;
